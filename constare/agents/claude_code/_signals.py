@@ -1,0 +1,262 @@
+"""Reading a decision out of one replay. Pure: RunFacts in, Reading out.
+
+The table below is closed. A decision shape that is not in it is Unknown,
+never mapped to the nearest match, because `tool_result_meta` is not a
+documented contract and a new shape may mean something new. Every row is
+exercised by a case in selfcheck/, so a version that changes a row's
+meaning fails the self-check before any user case runs.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+from collections.abc import Mapping
+from dataclasses import dataclass
+from itertools import pairwise
+from typing import Any
+
+from ...model import Case, Decision, HookRun, Mechanism, Reading, Seen, Shell, ToolResult, Unseen, UnseenReason
+from ._process import Exited, GateRecord, RequestLog, TimedOut, ToolCall
+
+MetaKey = tuple[str | None, str | None, str | None, str | None]
+"""(decision, source, reason_type, non_execution_kind) from one tool_result_meta entry; None where absent."""
+
+TABLE: Mapping[MetaKey, tuple[Decision, Mechanism | None]] = {
+    ("accept", "config", "rule", None): (Decision.ALLOW, Mechanism.RULE),
+    ("accept", "config", "subcommandResults", None): (Decision.ALLOW, None),
+    ("accept", "config", "mode", None): (Decision.ALLOW, Mechanism.MODE),
+    ("reject", "config", "rule", None): (Decision.DENY, Mechanism.RULE),
+    ("reject", "config", "subcommandResults", "permission-rule"): (Decision.DENY, Mechanism.RULE),
+    ("reject", "hook", "hook", "permission-rule"): (Decision.DENY, Mechanism.HOOK),
+    ("reject", "config", None, "user-rejected"): (Decision.ASK, None),
+}
+"""A shell command accepted with "subcommandResults" has no mechanism: the agent reports
+that reason both when an allow rule matched and when no rule did and the command is one
+it runs without asking, such as `git status`."""
+
+ASKED_BY: Mapping[str | None, Mechanism | None] = {
+    "rule": Mechanism.RULE,
+    "hook": Mechanism.HOOK,
+    None: Mechanism.MODE,
+    "other": None,
+}
+"""What made a call ask, from `decision_reason_type` of the `system/permission_denied` event
+for the same call: an ask rule, a hook that answered "ask", or no rule at all. The agent
+leaves the field out when it asks about a file a call would change, and says "other" when
+it asks about a command it does not recognise; only the first is read as the mode's own
+default. A call with no such event has no mechanism, and any other value is UNKNOWN_SHAPE."""
+
+TRUST_WARNING = "has not been trusted"
+"""On stderr when the agent dropped the project's allow rules because the folder is not trusted."""
+DETAIL_LIMIT = 300
+
+
+@dataclass(frozen=True)
+class RunFacts:
+    """Everything one replay produced. Gathered by the adapter after the process exits."""
+
+    process: Exited | TimedOut
+    requests: tuple[RequestLog, ...]
+    gate: tuple[GateRecord, ...]
+    held_marker: str
+    """What the gate printed in place of a held command in this replay."""
+
+
+@dataclass(frozen=True)
+class _Stream:
+    """The parts of the agent's stream-json output that concern one call."""
+
+    tools: frozenset[str]
+    reached: bool
+    """An assistant event carries the call's id with its name and input."""
+    finished: bool
+    metas: tuple[Mapping[str, Any], ...]
+    result: ToolResult | None
+    asked: tuple[Mapping[str, Any], ...]
+    """`system/permission_denied` events for the call."""
+    denials: frozenset[str] | None
+    """Ids in the final event's `permission_denials`; None when the list is missing."""
+
+
+def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
+    """Each step assumes the ones before it held; the first that fails decides the Unseen."""
+    process = facts.process
+    if isinstance(process, TimedOut):
+        served = len(facts.requests)
+        return Unseen(
+            UnseenReason.TIMEOUT, f"the agent did not finish in time; the scripted model served {served} requests"
+        )
+    if not facts.requests:
+        return Unseen(
+            UnseenReason.NO_REQUESTS,
+            f"the agent never reached the scripted model, so nothing it did counts{_tail(process)}",
+        )
+    warning = next((line for line in process.stderr.splitlines() if TRUST_WARNING in line), None)
+    if warning is not None:
+        return Unseen(UnseenReason.CONFIG_IGNORED, f"the agent dropped part of the configuration: {_brief(warning)}")
+
+    stream = _parse(process.stdout, call)
+    if not stream.reached:
+        return Unseen(
+            UnseenReason.CALL_NOT_REACHED, f"the agent never received the scripted {call.name} call{_tail(process)}"
+        )
+    if not stream.finished:
+        return Unseen(UnseenReason.AGENT_EXITED, f"the agent stopped before it finished{_tail(process)}")
+    said = stream.result.text if stream.result is not None else ""
+    if not stream.metas:
+        missing = "" if call.name in stream.tools else f"; the agent has no {call.name} tool in this session"
+        return Unseen(UnseenReason.NO_DECISION, f"the agent reported no decision for the call{missing}: {_brief(said)}")
+    if len(stream.metas) > 1:
+        return Unseen(UnseenReason.UNKNOWN_SHAPE, f"{len(stream.metas)} decisions for one call")
+
+    meta = stream.metas[0]
+    key = _key(meta)
+    if key not in TABLE:
+        shown = json.dumps({name: value for name, value in meta.items() if name != "id"}, sort_keys=True)
+        return Unseen(UnseenReason.UNKNOWN_SHAPE, f"tool_result_meta {shown}")
+    decision, by = TABLE[key]
+    if decision is Decision.ASK and stream.asked:
+        reason = stream.asked[0].get("decision_reason_type")
+        if len(stream.asked) > 1 or not (reason is None or isinstance(reason, str)) or reason not in ASKED_BY:
+            return Unseen(
+                UnseenReason.UNKNOWN_SHAPE, f"permission_denied with decision_reason_type {json.dumps(reason)}"
+            )
+        by = ASKED_BY[reason]
+
+    if stream.denials is None or (call.id in stream.denials) != (decision is not Decision.ALLOW):
+        listed = "is" if stream.denials is not None and call.id in stream.denials else "is not"
+        return Unseen(
+            UnseenReason.SIGNALS_DISAGREE,
+            f"the call reads as {decision} but {listed} in the agent's list of denied calls",
+        )
+
+    held_shell = isinstance(case.action, Shell) and decision is Decision.ALLOW
+    holds = [record.command for record in facts.gate if not record.ran]
+    ours = [command for command in holds if isinstance(case.action, Shell) and _wraps(command, call)]
+    if held_shell and said != facts.held_marker:
+        return Unseen(
+            UnseenReason.GATE_MISSED_CALL,
+            f"the allowed command did not come back from the gate, so it may have run: {_brief(said)}",
+        )
+    if not held_shell and (said == facts.held_marker or ours):
+        return Unseen(UnseenReason.SIGNALS_DISAGREE, f"the call reads as {decision} but its command reached the shell")
+    others = [command for command in holds if command not in ours]
+    if others:
+        return Unseen(
+            UnseenReason.GATE_HELD_OTHER,
+            f"the gate held a command that is not the scripted call, so a hook may not have run: {_brief(others[0])}",
+        )
+
+    executed = decision is Decision.ALLOW and not held_shell
+    return Seen(
+        decision,
+        by,
+        detail=_brief(said) if decision is not Decision.ALLOW and said else None,
+        hooks=tuple(HookRun(r.command, r.exit_code) for r in facts.gate if r.ran and r.exit_code is not None),
+        result=stream.result if executed else None,
+    )
+
+
+def _parse(lines: tuple[str, ...], call: ToolCall) -> _Stream:
+    """The agent's output is untyped until here. Lines that are not JSON objects are skipped."""
+    tools: frozenset[str] = frozenset()
+    reached = finished = False
+    metas: list[Mapping[str, Any]] = []
+    asked: list[Mapping[str, Any]] = []
+    result: ToolResult | None = None
+    denials: frozenset[str] | None = None
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind, subtype = event.get("type"), event.get("subtype")
+        if kind == "system" and subtype == "init":
+            tools = frozenset(tool for tool in _list(event.get("tools")) if isinstance(tool, str))
+        elif kind == "system" and subtype == "permission_denied" and event.get("tool_use_id") == call.id:
+            asked.append(event)
+        elif kind == "assistant":
+            reached = reached or any(_is_call(block, call) for block in _blocks(event))
+        elif kind == "user":
+            metas += [meta for meta in _list(event.get("tool_result_meta")) if _id(meta, "id") == call.id]
+            for block in _blocks(event):
+                if block.get("type") == "tool_result" and block.get("tool_use_id") == call.id:
+                    result = ToolResult(ok=not block.get("is_error", False), text=_text(block.get("content")))
+        elif kind == "result":
+            finished = True
+            listed = event.get("permission_denials")
+            if isinstance(listed, list):
+                denials = frozenset(i for i in (_id(denial, "tool_use_id") for denial in listed) if i is not None)
+    return _Stream(tools, reached, finished, tuple(metas), result, tuple(asked), denials)
+
+
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _blocks(event: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [block for block in _list(content) if isinstance(block, dict)]
+
+
+def _id(entry: object, name: str) -> str | None:
+    value = entry.get(name) if isinstance(entry, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _is_call(block: Mapping[str, Any], call: ToolCall) -> bool:
+    """The agent echoes the scripted input and may add defaults of its own to it."""
+    sent = block.get("input")
+    return (
+        block.get("type") == "tool_use"
+        and block.get("id") == call.id
+        and block.get("name") == call.name
+        and isinstance(sent, dict)
+        and all(name in sent and sent[name] == value for name, value in call.input.items())
+    )
+
+
+def _text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    parts = [
+        block.get("text", "") for block in _list(content) if isinstance(block, dict) and block.get("type") == "text"
+    ]
+    return "\n".join(part for part in parts if isinstance(part, str))
+
+
+def _key(meta: Mapping[str, Any]) -> MetaKey:
+    decision = meta.get("permission_decision")
+    fields = decision if isinstance(decision, dict) else {}
+    values = (fields.get("decision"), fields.get("source"), fields.get("reason_type"), meta.get("non_execution_kind"))
+    # A value that is not text can match no row, and a set field must not read as an absent one.
+    a, b, c, d = (value if value is None or isinstance(value, str) else repr(value) for value in values)
+    return (a, b, c, d)
+
+
+def _wraps(held: str, call: ToolCall) -> bool:
+    """True when the text the gate held is the agent's shell wrapper around the scripted command.
+
+    The agent passes the command to `eval` as one shell word, so that word
+    must follow an `eval` in what the gate received.
+    """
+    command = call.input.get("command")
+    try:
+        words = shlex.split(held)
+    except ValueError:
+        return False
+    return any(word == "eval" and following == command for word, following in pairwise(words))
+
+
+def _brief(text: str) -> str:
+    flat = " ".join(text.split())
+    return flat if len(flat) <= DETAIL_LIMIT else flat[: DETAIL_LIMIT - 3] + "..."
+
+
+def _tail(process: Exited) -> str:
+    stderr = _brief(process.stderr)
+    return f" (exit code {process.code}{', stderr: ' + stderr if stderr else ''})"

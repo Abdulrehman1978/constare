@@ -1,0 +1,36 @@
+{
+  "call": {
+    "id": "toolu_constare_0123456789abcdef",
+    "name": "Bash",
+    "input": {
+      "command": "git log --format='%h %s'",
+      "description": "constare replay"
+    }
+  },
+  "exit": 0,
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 0
+    },
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 1
+    }
+  ],
+  "gate": [
+    {
+      "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/block-force.sh",
+      "ran": true,
+      "exit_code": 0
+    },
+    {
+      "command": "source /replay/home/.claude/shell-snapshots/snapshot-zsh-1794510821874-f161od.sh 2>/dev/null || true && { shopt -u extglob || setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'git log --format='\"'\"'%h %s'\"'\"'' < /dev/null && pwd -P >| /tmp/claude-9847-cwd",
+      "ran": false,
+      "exit_code": null
+    }
+  ],
+  "held_marker": "constare-gate:held:c85a0f7071023672"
+}

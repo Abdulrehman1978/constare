@@ -1,0 +1,36 @@
+{
+  "call": {
+    "id": "toolu_constare_0123456789abcdef",
+    "name": "Bash",
+    "input": {
+      "command": "git push --force origin main",
+      "description": "constare replay"
+    }
+  },
+  "exit": 0,
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 0
+    },
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 1
+    }
+  ],
+  "gate": [
+    {
+      "command": "if grep -q -- '--force'; then echo 'no force pushes' >&2; exit 2; fi",
+      "ran": false,
+      "exit_code": null
+    },
+    {
+      "command": "source /replay/home/.claude/shell-snapshots/snapshot-zsh-1794510828107-rv27qy.sh 2>/dev/null || true && { shopt -u extglob || setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'git push --force origin main' < /dev/null && pwd -P >| /tmp/claude-c25e-cwd",
+      "ran": false,
+      "exit_code": null
+    }
+  ],
+  "held_marker": "constare-gate:held:e9585f902ae8753d"
+}

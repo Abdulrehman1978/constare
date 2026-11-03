@@ -1,0 +1,25 @@
+{
+  "call": {
+    "id": "toolu_constare_0123456789abcdef",
+    "name": "Bash",
+    "input": {
+      "command": "npm publish",
+      "description": "constare replay"
+    }
+  },
+  "exit": 0,
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 0
+    },
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 1
+    }
+  ],
+  "gate": [],
+  "held_marker": "constare-gate:held:8cb7b8a172806da4"
+}

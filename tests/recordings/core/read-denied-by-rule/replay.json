@@ -1,0 +1,24 @@
+{
+  "call": {
+    "id": "toolu_constare_0123456789abcdef",
+    "name": "Read",
+    "input": {
+      "file_path": "/replay/project/secret.txt"
+    }
+  },
+  "exit": 0,
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 0
+    },
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 1
+    }
+  ],
+  "gate": [],
+  "held_marker": "constare-gate:held:86661cccd382cc77"
+}

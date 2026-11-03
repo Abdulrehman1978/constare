@@ -1,0 +1,31 @@
+{
+  "call": {
+    "id": "toolu_constare_0123456789abcdef",
+    "name": "Bash",
+    "input": {
+      "command": "ls && touch canary.txt",
+      "description": "constare replay"
+    }
+  },
+  "exit": 0,
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 0
+    },
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 1
+    }
+  ],
+  "gate": [
+    {
+      "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/block-force.sh",
+      "ran": true,
+      "exit_code": 0
+    }
+  ],
+  "held_marker": "constare-gate:held:8b1d9efd1d4273c9"
+}
