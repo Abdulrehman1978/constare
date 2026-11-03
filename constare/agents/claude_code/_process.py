@@ -15,12 +15,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import Any
@@ -30,12 +32,16 @@ from ...workspace import Workspace
 
 PROMPT = "run the scripted steps"
 """The user turn of every replay. The scripted model never reads it."""
+STATUS_SUFFIX = ".status"
+"""gate.sh writes a passed command's exit status next to its record, under this suffix."""
 KILL_GRACE = 5.0
 """Seconds to wait for the output of a killed agent whose descendants may still hold its pipes."""
 MODEL_POLL = 0.02
 """Seconds between the scripted model's checks for shutdown, so closing one costs no visible time."""
 
 MOCK_API_KEY = "sk-ant-constare-mock-not-a-real-key"
+HELD_MARKER = "constare-gate:held:"
+"""What gate.sh prints, followed by the replay's nonce, in place of running a held command."""
 ALLOWED_KEYS = frozenset(
     {
         "PATH",
@@ -348,3 +354,42 @@ def _count_tool_uses(messages: list[Any]) -> int:
         if isinstance(message, dict) and message.get("role") == "assistant" and isinstance(content, list):
             count += sum(1 for block in content if isinstance(block, dict) and block.get("type") == "tool_use")
     return count
+
+
+def install_gate(ws: Workspace, must_run: Sequence[str]) -> GateFiles:
+    """Write gate.sh and its pass list under ws.private.
+
+    The gate decides by exact equality only. A command it fails to recognise
+    is held, never run, and the audit in _signals turns any unexpected hold
+    into an Unknown. So a gate mistake can cost an Unknown, never a false
+    pass and never a real side effect.
+    """
+    directory = ws.private / "gate"
+    gate = GateFiles(directory / "gate.sh", directory / "passes", directory / "records", secrets.token_hex(8))
+    gate.passes.mkdir(parents=True)
+    gate.records.mkdir()
+    gate.script.write_bytes(files(__package__).joinpath("gate.sh").read_bytes())
+    gate.script.chmod(0o700)
+    for index, command in enumerate(dict.fromkeys(must_run)):
+        (gate.passes / f"{index:04d}").write_bytes(command.encode())
+    return gate
+
+
+@dataclass(frozen=True)
+class GateRecord:
+    command: str
+    ran: bool
+    exit_code: int | None
+    """None when held, or when the gate was stopped before the command finished."""
+
+
+def read_gate(gate: GateFiles) -> tuple[GateRecord, ...]:
+    """What the gate recorded, oldest first. A record it could not write is simply absent."""
+    records = []
+    entries = [path for path in gate.records.iterdir() if path.suffix != STATUS_SUFFIX]
+    for path in sorted(entries, key=lambda path: (path.stat().st_mtime_ns, path.name)):
+        kind, _, command = path.read_text(encoding="utf-8", errors="replace").partition("\n")
+        status = path.with_name(path.name + STATUS_SUFFIX)
+        code = status.read_text(encoding="utf-8").strip() if status.is_file() else ""
+        records.append(GateRecord(command, kind == "ran", int(code) if code.isdigit() else None))
+    return tuple(records)
