@@ -148,7 +148,7 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
             sources.append((shown, settings))
     for fixture in SETTINGS_FIXTURES:
         if fixture in replay.fixtures:
-            shown = f'the fixture "{_fixture_text(fixture)}"'
+            shown = f'the fixture "{fixture}"'
             settings = _parse(replay.fixtures[fixture])
             if settings is None:
                 problem(f"{shown} is not a JSON object, so constare cannot tell what a replay would load from it")
@@ -157,7 +157,7 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
 
     for fixture in replay.fixtures:
         if fixture == TRUST_FIXTURE or _installed(fixture, host, replay.layers):
-            problem(f'the fixture "{_fixture_text(fixture)}" would replace a file the replay installs')
+            problem(f'the fixture "{fixture}" would replace a file the replay installs')
 
     if Layer.PROJECT in replay.layers and _size(host.project / PROJECT_CONFIG_DIR) > MAX_COPY_BYTES:
         megabytes = MAX_COPY_BYTES // (1024 * 1024)
@@ -217,11 +217,6 @@ def _shown(path: Path, host: Host) -> str:
     if path.is_relative_to(host.home):
         return "~/" + path.relative_to(host.home).as_posix()
     return str(path)
-
-
-def _fixture_text(path: ReplayPath) -> str:
-    prefix = {Root.PROJECT: "", Root.HOME: "~/", Root.OUTSIDE: "{outside}/"}[path.root]
-    return prefix + path.rel.as_posix()
 
 
 def _installed(fixture: ReplayPath, host: Host, layers: frozenset[Layer]) -> bool:

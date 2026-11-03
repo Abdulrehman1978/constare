@@ -45,6 +45,10 @@ class Root(StrEnum):
     OUTSIDE = "outside"
 
 
+ROOT_PREFIX: Mapping[Root, str] = {Root.PROJECT: "", Root.HOME: "~/", Root.OUTSIDE: "{outside}/"}
+"""How a case file names each replay directory in front of a path."""
+
+
 def _require_inside(rel: PurePosixPath) -> None:
     if rel.is_absolute() or not rel.parts or ".." in rel.parts:
         raise ValueError(f"not a relative path that stays under its root: {str(rel)!r}")
@@ -64,6 +68,10 @@ class ReplayPath:
 
     def __post_init__(self) -> None:
         _require_inside(self.rel)
+
+    def __str__(self) -> str:
+        """The path as a case file writes it."""
+        return ROOT_PREFIX[self.root] + self.rel.as_posix()
 
 
 @dataclass(frozen=True)

@@ -21,6 +21,7 @@ from typing import TypeVar
 from .model import (
     ACTIONS,
     JSON,
+    ROOT_PREFIX,
     Action,
     ActionKind,
     Case,
@@ -53,8 +54,8 @@ DEFAULT_MODE = "default"
 DEFAULT_WRITE_CONTENT = "written by constare\n"
 
 TARGET_SEPARATOR = "::"
-PREFIXES = {"~": Root.HOME, "{outside}": Root.OUTSIDE}
-"""How a path names a replay directory other than the project."""
+PREFIXES = {prefix.rstrip("/"): root for root, prefix in ROOT_PREFIX.items() if prefix}
+"""How a path names a replay directory other than the project: `~` and `{outside}`."""
 
 ALL_ROOTS = frozenset(Root)
 TOP_KEYS = ("replay", "fixtures", "case")
