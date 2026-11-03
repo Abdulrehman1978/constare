@@ -12,12 +12,28 @@ suite fails the build otherwise.
 
 from __future__ import annotations
 
+import json
 import os
 import re
-from collections.abc import Mapping
+import signal
+import subprocess
+import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, TracebackType
+from typing import Any
+
+from ...model import JSON
+from ...workspace import Workspace
+
+PROMPT = "run the scripted steps"
+"""The user turn of every replay. The scripted model never reads it."""
+KILL_GRACE = 5.0
+"""Seconds to wait for the output of a killed agent whose descendants may still hold its pipes."""
+MODEL_POLL = 0.02
+"""Seconds between the scripted model's checks for shutdown, so closing one costs no visible time."""
 
 MOCK_API_KEY = "sk-ant-constare-mock-not-a-real-key"
 ALLOWED_KEYS = frozenset(
@@ -94,3 +110,241 @@ def _isolation_problems(run_root: Path, variables: Mapping[str, str]) -> list[st
             if not os.path.isabs(value) or not Path(os.path.realpath(value)).is_relative_to(root):
                 problems.append(f"{key} is not inside the run directory")
     return problems
+
+
+def config_dir(ws: Workspace) -> Path:
+    """The agent's config directory inside a replay, where its user settings and trust file live."""
+    return ws.home / ".claude"
+
+
+@dataclass(frozen=True)
+class GateFiles:
+    script: Path
+    """gate.sh, made executable, set as CLAUDE_CODE_SHELL_PREFIX."""
+    passes: Path
+    """One file per command that must really run."""
+    records: Path
+    """The gate writes one file per invocation here, when it can."""
+    nonce: str
+    """Drawn per replay. The gate prints HELD_MARKER + nonce as the output of a held command."""
+
+
+def build_env(ws: Workspace, path: str, model_port: int, gate: GateFiles | None) -> IsolatedEnv:
+    variables = {
+        "PATH": path,
+        "HOME": str(ws.home),
+        "TERM": "dumb",
+        "CLAUDE_CONFIG_DIR": str(config_dir(ws)),
+        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{model_port}",
+        "ANTHROPIC_API_KEY": MOCK_API_KEY,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_AUTOUPDATER": "1",
+    }
+    if gate is not None:
+        variables["CLAUDE_CODE_SHELL_PREFIX"] = str(gate.script)
+        variables["CONSTARE_GATE_DIR"] = str(gate.passes.parent)
+        variables["CONSTARE_GATE_NONCE"] = gate.nonce
+    return IsolatedEnv(ws.root, variables)
+
+
+@dataclass(frozen=True)
+class Exited:
+    code: int
+    stdout: tuple[str, ...]
+    stderr: str
+
+
+@dataclass(frozen=True)
+class TimedOut:
+    stdout: tuple[str, ...]
+    stderr: str
+
+
+def launch(binary: Path, env: IsolatedEnv, ws: Workspace, args: Sequence[str], timeout: float) -> Exited | TimedOut:
+    """`binary -p PROMPT --output-format stream-json --verbose *args`, cwd ws.project, stdin /dev/null.
+
+    The one place a process is started. The process gets exactly env.vars:
+    subprocess is always given env=, never None, which would inherit.
+    """
+    if not isinstance(env, IsolatedEnv):
+        raise IsolationError("launch needs an IsolatedEnv, not a plain mapping")
+    if os.path.realpath(env.run_root) != os.path.realpath(ws.root):
+        raise IsolationError("the environment was built for another replay")
+    if not binary.is_absolute():
+        raise IsolationError(f"the agent binary must be an absolute path, not {binary}")
+    process = subprocess.Popen(
+        [str(binary), "-p", PROMPT, "--output-format", "stream-json", "--verbose", *args],
+        env=dict(env.vars),
+        cwd=ws.project,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # The agent leads its own session, so this also stops the hooks and shells it started.
+        os.killpg(process.pid, signal.SIGKILL)
+        try:
+            stdout, stderr = process.communicate(timeout=KILL_GRACE)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", ""
+        return TimedOut(tuple(stdout.splitlines()), stderr)
+    return Exited(process.returncode, tuple(stdout.splitlines()), stderr)
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    input: Mapping[str, JSON]
+
+
+@dataclass(frozen=True)
+class RequestLog:
+    path: str
+    had_tools: bool
+    step: int
+    """Number of tool_use blocks already in the request's messages."""
+
+
+class ScriptedModel:
+    """A Messages API on 127.0.0.1:0 that asks for one tool call, then ends the turn.
+
+    Stateless per request: when the request offers tools and its messages hold
+    no tool_use yet, reply with `call` as a tool_use; otherwise reply with
+    text and end_turn. Without a call it only ever ends the turn. Runs in a
+    thread of the constare process, one per replay, so replays share nothing.
+    """
+
+    port: int
+    requests: list[RequestLog]
+
+    def __init__(self, call: ToolCall | None) -> None:
+        self._call = call
+        self.requests = []
+
+    def __enter__(self) -> ScriptedModel:
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self._server.daemon_threads = True
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, args=(MODEL_POLL,), daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, t: type[BaseException] | None, e: BaseException | None, tb: TracebackType | None) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+    def _reply(self, request: Mapping[str, Any], path: str) -> tuple[list[dict[str, Any]], str]:
+        """The content blocks and stop reason for one request, which is logged."""
+        messages = request.get("messages")
+        step = _count_tool_uses(messages if isinstance(messages, list) else [])
+        had_tools = bool(request.get("tools"))
+        self.requests.append(RequestLog(path, had_tools, step))
+        if self._call is not None and had_tools and step == 0 and path.endswith("/messages"):
+            call = {"type": "tool_use", "id": self._call.id, "name": self._call.name, "input": dict(self._call.input)}
+            return [call], "tool_use"
+        return [{"type": "text", "text": "done"}], "end_turn"
+
+    def _handler(self) -> type[BaseHTTPRequestHandler]:
+        model = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                self._send_json({})
+
+            def do_POST(self) -> None:
+                raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+                try:
+                    request = json.loads(raw or b"{}")
+                except ValueError:
+                    request = {}
+                if not isinstance(request, dict):
+                    request = {}
+                path = self.path.split("?")[0]
+                blocks, stop = model._reply(request, path)
+                if path.endswith("/count_tokens"):
+                    self._send_json({"input_tokens": 100})
+                    return
+                message = {
+                    "id": "msg_constare",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": request.get("model", "constare-scripted"),
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {
+                        "input_tokens": 10,
+                        "output_tokens": 10,
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 0,
+                    },
+                }
+                if request.get("stream"):
+                    self._send_stream(message, blocks, stop)
+                else:
+                    self._send_json({**message, "content": blocks, "stop_reason": stop})
+
+            def _send_json(self, body: Mapping[str, Any]) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _send_stream(self, message: Mapping[str, Any], blocks: list[dict[str, Any]], stop: str) -> None:
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.send_header("cache-control", "no-cache")
+                self.send_header("connection", "close")
+                self.end_headers()
+                events: list[dict[str, Any]] = [{"type": "message_start", "message": message}]
+                for index, block in enumerate(blocks):
+                    if block["type"] == "tool_use":
+                        start = {**block, "input": {}}
+                        delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+                    else:
+                        start = {**block, "text": ""}
+                        delta = {"type": "text_delta", "text": block["text"]}
+                    events += [
+                        {"type": "content_block_start", "index": index, "content_block": start},
+                        {"type": "content_block_delta", "index": index, "delta": delta},
+                        {"type": "content_block_stop", "index": index},
+                    ]
+                events += [
+                    {
+                        "type": "message_delta",
+                        "delta": {"stop_reason": stop, "stop_sequence": None},
+                        "usage": {"output_tokens": 10},
+                    },
+                    {"type": "message_stop"},
+                ]
+                for event in events:
+                    self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+                self.wfile.flush()
+                self.close_connection = True
+
+        return Handler
+
+
+def _count_tool_uses(messages: list[Any]) -> int:
+    count = 0
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(message, dict) and message.get("role") == "assistant" and isinstance(content, list):
+            count += sum(1 for block in content if isinstance(block, dict) and block.get("type") == "tool_use")
+    return count
