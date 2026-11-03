@@ -1,0 +1,50 @@
+[project]
+name = "constare"
+dynamic = ["version"]
+description = "Check that a coding agent enforces the permission rules and hooks you wrote."
+requires-python = ">=3.11"
+dependencies = []
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["coding agent", "permissions", "hooks", "testing", "claude code"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.scripts]
+constare = "constare.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "constare/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["constare"]
+artifacts = ["constare/agents/*/selfcheck/*.toml", "constare/agents/*/gate.sh"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-m 'not agent'"
+markers = [
+    "agent: starts the real agent binary against the scripted model (run with `-m agent`)",
+]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "RUF"]

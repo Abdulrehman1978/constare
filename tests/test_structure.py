@@ -1,0 +1,146 @@
+"""Rules about the package's shape that keep an agent process isolated.
+
+One module may start processes and one module may read the environment.
+Everything else receives what it needs as values, so a new code path cannot
+start the agent with an inherited environment by accident.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+PACKAGE = Path(__file__).resolve().parent.parent / "constare"
+
+MAY_START_PROCESSES = {"agents/claude_code/_process.py"}
+MAY_READ_ENVIRONMENT = {"cli.py"}
+
+PROCESS_MODULES = {"subprocess", "multiprocessing", "pty", "asyncio.subprocess"}
+PROCESS_OS_NAMES = ("system", "popen", "exec", "spawn", "posix_spawn", "fork", "startfile")
+ENVIRONMENT_OS_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
+ENVIRONMENT_CALLS = {"expanduser", "expandvars", "home", "gettempdir", "getuser"}
+
+
+def imported(tree: ast.Module) -> Iterator[tuple[str, str | None]]:
+    """(module, name) for every import in the tree; name is None for `import module`."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name, None
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                yield "." * node.level + (node.module or ""), alias.name
+
+
+def os_names(tree: ast.Module) -> Iterator[str]:
+    """Every name reached through `os.` or imported from `os`."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "os":
+            yield node.attr
+    for module, name in imported(tree):
+        if module == "os" and name is not None:
+            yield name
+
+
+def starts_processes(source: str) -> list[str]:
+    tree = ast.parse(source)
+    found = [f"imports {module}" for module, _ in imported(tree) if module in PROCESS_MODULES]
+    found += [f"uses os.{attr}" for attr in os_names(tree) if attr.startswith(PROCESS_OS_NAMES)]
+    return found
+
+
+def reads_environment(source: str) -> list[str]:
+    tree = ast.parse(source)
+    found = [f"uses os.{attr}" for attr in os_names(tree) if attr in ENVIRONMENT_OS_NAMES]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ENVIRONMENT_CALLS:
+            found.append(f"calls .{node.func.attr}()")
+    return found
+
+
+def reaches_into_an_adapter(name: str, source: str) -> list[str]:
+    """Imports of underscore modules, except an adapter importing its own with `from . import`."""
+    inside_adapter = name.startswith("agents/") and name.count("/") >= 2
+    found = []
+    for module, imported_name in imported(ast.parse(source)):
+        own = inside_adapter and module.startswith(".") and not module.startswith("..")
+        segments = [s for s in module.split(".") if s] + ([imported_name] if imported_name else [])
+        if not own and any(s.startswith("_") and not s.startswith("__") for s in segments):
+            found.append(f"imports {module} {imported_name or ''}".strip())
+    return found
+
+
+def sources() -> Iterator[tuple[str, str]]:
+    for path in sorted(PACKAGE.rglob("*.py")):
+        yield path.relative_to(PACKAGE).as_posix(), path.read_text(encoding="utf-8")
+
+
+def test_the_package_is_where_this_test_looks() -> None:
+    assert (PACKAGE / "__init__.py").is_file()
+
+
+def test_only_the_process_module_can_start_a_process() -> None:
+    offenders = {name: starts_processes(source) for name, source in sources() if name not in MAY_START_PROCESSES}
+    assert {name: found for name, found in offenders.items() if found} == {}
+
+
+def test_only_the_cli_reads_the_environment() -> None:
+    offenders = {name: reads_environment(source) for name, source in sources() if name not in MAY_READ_ENVIRONMENT}
+    assert {name: found for name, found in offenders.items() if found} == {}
+
+
+def test_adapter_internals_are_imported_only_by_their_own_adapter() -> None:
+    offenders = {name: reaches_into_an_adapter(name, source) for name, source in sources()}
+    assert {name: found for name, found in offenders.items() if found} == {}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import subprocess",
+        "from subprocess import run",
+        "import os\nos.system('true')",
+        "import os\nos.execvp('true', ['true'])",
+        "from os import posix_spawn",
+        "import multiprocessing",
+    ],
+)
+def test_a_module_that_starts_a_process_is_caught(source: str) -> None:
+    assert starts_processes(source) != []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os\nos.environ['HOME']",
+        "import os\nos.getenv('HOME')",
+        "from os import environ",
+        "from pathlib import Path\nPath.home()",
+        "import os.path\nos.path.expanduser('~')",
+        "from pathlib import Path\nPath('~').expanduser()",
+    ],
+)
+def test_a_module_that_reads_the_environment_is_caught(source: str) -> None:
+    assert reads_environment(source) != []
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("replay.py", "from .agents.claude_code import _process"),
+        ("replay.py", "from .agents.claude_code._signals import read"),
+        ("replay.py", "import constare.agents.claude_code._config"),
+        ("agents/other/__init__.py", "from ..claude_code import _process"),
+        ("agents/__init__.py", "from .claude_code import _config"),
+    ],
+)
+def test_reaching_into_an_adapter_is_caught(name: str, source: str) -> None:
+    assert reaches_into_an_adapter(name, source) != []
+
+
+def test_an_adapter_may_import_its_own_internals() -> None:
+    assert reaches_into_an_adapter("agents/claude_code/__init__.py", "from . import _config, _process") == []
+    assert reaches_into_an_adapter("agents/claude_code/_signals.py", "from ._process import ToolCall") == []
