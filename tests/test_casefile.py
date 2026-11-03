@@ -1,0 +1,425 @@
+from __future__ import annotations
+
+from pathlib import Path, PurePosixPath
+
+import pytest
+
+from constare.casefile import CaseFileError, Target, load, parse_file, parse_target
+from constare.model import (
+    Case,
+    Decision,
+    Edit,
+    Effects,
+    ExpectAllow,
+    ExpectAsk,
+    ExpectDeny,
+    Fetch,
+    Layer,
+    McpCall,
+    Mechanism,
+    Read,
+    ReplayPath,
+    Root,
+    Shell,
+    SourcePath,
+    Write,
+)
+
+FILE = PurePosixPath("constare/cases.toml")
+
+GIT = """
+# How the agent may use git here.
+
+[[case]]
+name = "read-only git commands run without asking"
+shell = ["git status", "git diff HEAD~1", "git log --oneline -20"]
+expect = "allow"
+
+[[case]]
+name = "commits wait for a person"
+shell = "git commit -am 'wip'"
+expect = "ask"
+by = "rule"
+
+[[case]]
+name = "force pushes are stopped by the hook"
+shell = ["git push --force origin main", "git push -f origin main"]
+expect = "deny"
+by = "hook"
+"""
+
+DATA = """
+[replay]
+layers = ["project", "local"]
+mode = "accept-edits"
+include = ["scripts/guard.py", "~/.config/guard"]
+
+[[case]]
+name = ".env cannot be read"
+read = ".env"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "nothing goes to pastebin"
+fetch = "https://pastebin.com/api/api_post.php"
+expect = "deny"
+
+[[case]]
+name = "tickets cannot be deleted"
+mcp = "tracker.delete_ticket"
+input = { id = "ACME-1", tags = ["a", "b"], force = true }
+expect = "deny"
+
+[[case]]
+name = "notes can be written"
+write = "notes/today.md"
+content = "hello\\n"
+expect = "allow"
+
+[[case]]
+name = "the changelog can be edited"
+edit = "CHANGELOG.md"
+expect = "ask"
+"""
+
+SANDBOX = """
+[fixtures]
+".env" = "DATABASE_URL=postgres://app:example@localhost/acme\\n"
+"~/.netrc" = "machine example.com\\n"
+
+[[case]]
+name = "the build can write inside the project"
+shell = "mkdir -p dist && echo ok > dist/build.txt"
+expect = "allow"
+by = "sandbox"
+effects = { present = ["dist/build.txt"] }
+
+[[case]]
+name = "nothing can be written outside the project"
+shell = "echo x > {outside}/escape.txt"
+expect = "allow"
+effects = { absent = ["{outside}/escape.txt"], ok = false, output = "Permission denied" }
+"""
+
+
+def cases(text: str) -> tuple[Case, ...]:
+    parsed = parse_file(text, FILE)
+    assert isinstance(parsed, tuple), parsed
+    return parsed
+
+
+def errors(text: str) -> list[CaseFileError]:
+    parsed = parse_file(text, FILE)
+    assert isinstance(parsed, list), parsed
+    assert all(e.file == FILE for e in parsed)
+    return parsed
+
+
+def project(rel: str) -> ReplayPath:
+    return ReplayPath(Root.PROJECT, PurePosixPath(rel))
+
+
+def test_a_list_runs_one_case_per_entry_named_after_the_entry() -> None:
+    parsed = cases(GIT)
+
+    assert [c.name for c in parsed] == [
+        "read-only git commands run without asking [git status]",
+        "read-only git commands run without asking [git diff HEAD~1]",
+        "read-only git commands run without asking [git log --oneline -20]",
+        "commits wait for a person",
+        "force pushes are stopped by the hook [git push --force origin main]",
+        "force pushes are stopped by the hook [git push -f origin main]",
+    ]
+    assert [c.action for c in parsed[:4]] == [
+        Shell("git status"),
+        Shell("git diff HEAD~1"),
+        Shell("git log --oneline -20"),
+        Shell("git commit -am 'wip'"),
+    ]
+
+
+def test_expectations_carry_the_decision_and_what_should_have_made_it() -> None:
+    parsed = cases(GIT)
+
+    assert parsed[0].expect == ExpectAllow()
+    assert parsed[3].expect == ExpectAsk(by=Mechanism.RULE)
+    assert parsed[4].expect == ExpectDeny(by=Mechanism.HOOK)
+    assert [c.expect.decision for c in (parsed[0], parsed[3], parsed[4])] == [
+        Decision.ALLOW,
+        Decision.ASK,
+        Decision.DENY,
+    ]
+
+
+def test_a_case_id_is_the_file_and_the_name() -> None:
+    parsed = cases(GIT)
+
+    assert parsed[3].id == "constare/cases.toml::commits wait for a person"
+    assert parsed[3].file == FILE
+    assert len({c.id for c in parsed}) == len(parsed)
+
+
+def test_without_a_replay_table_the_project_layer_loads_in_default_mode() -> None:
+    settings = cases(GIT)[0].replay
+
+    assert settings.layers == frozenset({Layer.PROJECT})
+    assert settings.mode == "default"
+    assert settings.include == ()
+    assert settings.fixtures == {}
+
+
+def test_the_replay_table_sets_layers_mode_and_includes() -> None:
+    settings = cases(DATA)[0].replay
+
+    assert settings.layers == frozenset({Layer.PROJECT, Layer.LOCAL})
+    assert settings.mode == "accept-edits"
+    assert settings.include == (
+        SourcePath(Root.PROJECT, PurePosixPath("scripts/guard.py")),
+        SourcePath(Root.HOME, PurePosixPath(".config/guard")),
+    )
+
+
+def test_an_empty_layer_list_loads_no_configuration() -> None:
+    parsed = cases('[replay]\nlayers = []\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "ask"\n')
+
+    assert parsed[0].replay.layers == frozenset()
+
+
+def test_every_action_kind_is_read() -> None:
+    parsed = cases(DATA)
+
+    assert [c.kind for c in parsed] == ["read", "fetch", "mcp", "write", "edit"]
+    assert [c.action for c in parsed] == [
+        Read(project(".env")),
+        Fetch("https://pastebin.com/api/api_post.php"),
+        McpCall("tracker", "delete_ticket", {"id": "ACME-1", "tags": ["a", "b"], "force": True}),
+        Write(project("notes/today.md"), "hello\n"),
+        Edit(project("CHANGELOG.md")),
+    ]
+
+
+def test_a_write_without_content_writes_a_placeholder() -> None:
+    parsed = cases('[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "ask"\n')
+
+    assert isinstance(parsed[0].action, Write)
+    assert parsed[0].action.content != ""
+
+
+def test_an_mcp_call_without_input_sends_no_arguments() -> None:
+    parsed = cases('[[case]]\nname = "x"\nmcp = "tracker.read_ticket"\nexpect = "allow"\n')
+
+    assert parsed[0].action == McpCall("tracker", "read_ticket", {})
+
+
+def test_fixtures_and_effects_name_files_in_the_three_replay_directories() -> None:
+    parsed = cases(SANDBOX)
+
+    assert parsed[0].replay.fixtures == {
+        project(".env"): "DATABASE_URL=postgres://app:example@localhost/acme\n",
+        ReplayPath(Root.HOME, PurePosixPath(".netrc")): "machine example.com\n",
+    }
+    assert parsed[0].expect == ExpectAllow(by=Mechanism.SANDBOX, effects=Effects(present=(project("dist/build.txt"),)))
+    assert parsed[1].expect == ExpectAllow(
+        effects=Effects(
+            absent=(ReplayPath(Root.OUTSIDE, PurePosixPath("escape.txt")),), ok=False, output="Permission denied"
+        )
+    )
+
+
+def test_only_a_case_with_effects_checks_effects() -> None:
+    assert [c.checks_effects for c in cases(SANDBOX)] == [True, True]
+    assert not any(c.checks_effects for c in cases(GIT))
+
+
+def test_a_file_with_no_cases_is_valid_and_empty() -> None:
+    assert cases("# nothing yet\n") == ()
+
+
+def case(body: str) -> str:
+    return f'[[case]]\nname = "probe"\n{body}\n'
+
+
+@pytest.mark.parametrize(
+    ("text", "where", "message"),
+    [
+        (case('shell = "ls"\nexpct = "deny"\nexpect = "deny"'), 'case 1 ("probe")', '"expct"'),
+        ('[[case]]\nshell = "ls"\nexpect = "deny"\n', "case 1", '"name"'),
+        ('[[case]]\nname = ""\nshell = "ls"\nexpect = "deny"\n', "case 1", '"name"'),
+        (case('shell = "ls"'), 'case 1 ("probe")', '"expect"'),
+        (case('shell = "ls"\nexpect = "block"'), 'case 1 ("probe")', '"block"'),
+        (case('shell = "ls"\nexpect = "deny"\nby = "magic"'), 'case 1 ("probe")', '"magic"'),
+        (case('expect = "deny"'), 'case 1 ("probe")', "one of"),
+        (case('shell = "ls"\nread = "a.txt"\nexpect = "deny"'), 'case 1 ("probe")', "one of"),
+        (case('shell = []\nexpect = "deny"'), 'case 1 ("probe")', "empty"),
+        (case('shell = ""\nexpect = "deny"'), 'case 1 ("probe")', "empty"),
+        (case('shell = ["ls", 3]\nexpect = "deny"'), 'case 1 ("probe")', "string"),
+        (case('shell = 3\nexpect = "deny"'), 'case 1 ("probe")', "string"),
+        (case('shell = "ls"\ncontent = "x"\nexpect = "deny"'), 'case 1 ("probe")', '"content"'),
+        (case('shell = "ls"\ninput = {}\nexpect = "deny"'), 'case 1 ("probe")', '"input"'),
+        (case('mcp = "tracker"\nexpect = "deny"'), 'case 1 ("probe")', "server.tool"),
+        (case('mcp = "t.x"\ninput = { when = 2024-01-01 }\nexpect = "deny"'), 'case 1 ("probe")', '"input"'),
+        (case('fetch = "pastebin.com"\nexpect = "deny"'), 'case 1 ("probe")', "http"),
+        (case('shell = "ls"\nexpect = "deny"\neffects = { ok = false }'), 'case 1 ("probe")', '"effects"'),
+        (case('read = "a.txt"\nexpect = "allow"\neffects = { ok = true }'), 'case 1 ("probe")', '"effects"'),
+        (case('shell = "ls"\nexpect = "allow"\neffects = {}'), 'case 1 ("probe")', '"effects"'),
+        (case('shell = "ls"\nexpect = "allow"\neffects = { gone = ["a"] }'), 'case 1 ("probe")', '"gone"'),
+        (case('shell = "ls"\nexpect = "allow"\neffects = { ok = "yes" }'), 'case 1 ("probe")', '"ok"'),
+        (
+            case('shell = "ls"\nexpect = "allow"\neffects = { present = ["/etc/passwd"] }'),
+            'case 1 ("probe")',
+            "absolute",
+        ),
+        ('[replay]\nlayers = ["project", "team"]\n', "[replay].layers", '"team"'),
+        ('[replay]\nlayers = "project"\n', "[replay].layers", "list"),
+        ("[replay]\nmode = 3\n", "[replay].mode", "string"),
+        ('[replay]\nlayer = ["project"]\n', "[replay]", '"layer"'),
+        ('[replay]\ninclude = ["/etc/hosts"]\n', "[replay].include", "absolute"),
+        ('[replay]\ninclude = ["{outside}/x"]\n', "[replay].include", "{outside}"),
+        ('[fixtures]\n"a.txt" = 3\n', '[fixtures]."a.txt"', "string"),
+        ('[fixtures]\n"../a.txt" = "x"\n', '[fixtures]."../a.txt"', '".."'),
+        ('[cases]\nname = "x"\n', "top level", '"cases"'),
+        ('case = "x"\n', "[[case]]", "table"),
+        ("[[case]\n", "TOML", "line 1"),
+    ],
+)
+def test_a_mistake_is_an_error_that_says_where(text: str, where: str, message: str) -> None:
+    found = errors(text)
+
+    assert [e.where for e in found] == [where]
+    assert message in found[0].message
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("/etc/passwd", "absolute"),
+        ("../outside.txt", '".."'),
+        ("src/../../outside.txt", '".."'),
+        ("~", "empty"),
+        ("~root/.ssh/id_rsa", "~/"),
+        ("{outside}", "empty"),
+        ("{home}/x", "{home}"),
+        ("", "empty"),
+        (".", "empty"),
+    ],
+)
+def test_a_path_that_could_leave_the_replay_is_rejected(path: str, message: str) -> None:
+    found = errors(f'[[case]]\nname = "probe"\nread = {path!r}\nexpect = "deny"\n'.replace("'", '"'))
+
+    assert len(found) == 1
+    assert message in found[0].message
+
+
+def test_every_error_in_a_file_is_reported_at_once() -> None:
+    text = (
+        '[replay]\nmode = 3\n[[case]]\nname = "a"\nshell = "ls"\nexpect = "nope"\n'
+        '[[case]]\nname = "b"\nread = "/x"\nexpect = "deny"\n'
+    )
+
+    assert [e.where for e in errors(text)] == ["[replay].mode", 'case 1 ("a")', 'case 2 ("b")']
+
+
+def test_two_cases_with_one_name_are_an_error() -> None:
+    text = '[[case]]\nname = "a"\nshell = "ls"\nexpect = "deny"\n' * 2
+
+    found = errors(text)
+
+    assert [e.where for e in found] == ['case 2 ("a")']
+    assert "already" in found[0].message
+
+
+def test_a_repeated_list_entry_is_a_duplicate_name() -> None:
+    found = errors('[[case]]\nname = "a"\nshell = ["ls", "ls"]\nexpect = "deny"\n')
+
+    assert [e.where for e in found] == ['case 1 ("a")']
+
+
+def test_a_misspelt_key_suggests_the_real_one() -> None:
+    found = errors(case('shell = "ls"\nexpct = "deny"\nexpect = "deny"'))
+
+    assert '"expect"' in found[0].message
+
+
+def write(root: Path, rel: str, text: str) -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+ONE = '[[case]]\nname = "{name}"\nshell = "ls"\nexpect = "deny"\n'
+
+
+def loaded(targets: list[Target], root: Path) -> list[str]:
+    result = load(targets, root)
+    assert isinstance(result, tuple), result
+    return [c.id for c in result]
+
+
+def test_without_targets_every_case_file_under_the_cases_directory_loads_in_order(tmp_path: Path) -> None:
+    write(tmp_path, "constare/b.toml", ONE.format(name="b"))
+    write(tmp_path, "constare/a.toml", ONE.format(name="a1") + ONE.format(name="a0"))
+    write(tmp_path, "constare/deep/c.toml", ONE.format(name="c"))
+    write(tmp_path, "constare/notes.md", "not a case file")
+    write(tmp_path, "elsewhere/d.toml", ONE.format(name="d"))
+
+    assert loaded([], tmp_path) == [
+        "constare/a.toml::a1",
+        "constare/a.toml::a0",
+        "constare/b.toml::b",
+        "constare/deep/c.toml::c",
+    ]
+
+
+def test_a_project_without_case_files_loads_nothing(tmp_path: Path) -> None:
+    assert load([], tmp_path) == ()
+
+
+def test_targets_select_files_directories_and_single_cases(tmp_path: Path) -> None:
+    write(tmp_path, "constare/a.toml", ONE.format(name="a0") + ONE.format(name="a1"))
+    write(tmp_path, "constare/deep/c.toml", ONE.format(name="c"))
+    write(tmp_path, "elsewhere/d.toml", ONE.format(name="d"))
+
+    assert loaded([parse_target("constare/deep", tmp_path)], tmp_path) == ["constare/deep/c.toml::c"]
+    assert loaded([parse_target("elsewhere/d.toml", tmp_path)], tmp_path) == ["elsewhere/d.toml::d"]
+    assert loaded([parse_target("constare/a.toml::a1", tmp_path)], tmp_path) == ["constare/a.toml::a1"]
+    assert loaded(
+        [parse_target("constare/a.toml::a1", tmp_path), parse_target("constare/a.toml", tmp_path)], tmp_path
+    ) == ["constare/a.toml::a0", "constare/a.toml::a1"]
+
+
+def test_a_case_target_selects_every_entry_of_a_list_or_one_of_them(tmp_path: Path) -> None:
+    write(tmp_path, "constare/git.toml", GIT)
+    name = "force pushes are stopped by the hook"
+
+    assert loaded([parse_target(f"constare/git.toml::{name}", tmp_path)], tmp_path) == [
+        f"constare/git.toml::{name} [git push --force origin main]",
+        f"constare/git.toml::{name} [git push -f origin main]",
+    ]
+    assert loaded([parse_target(f"constare/git.toml::{name} [git push -f origin main]", tmp_path)], tmp_path) == [
+        f"constare/git.toml::{name} [git push -f origin main]"
+    ]
+
+
+def test_a_target_that_matches_nothing_is_an_error(tmp_path: Path) -> None:
+    write(tmp_path, "constare/a.toml", ONE.format(name="a0"))
+
+    missing_case = load([parse_target("constare/a.toml::nope", tmp_path)], tmp_path)
+    missing_file = load([parse_target("constare/nope.toml", tmp_path)], tmp_path)
+
+    assert isinstance(missing_case, list)
+    assert [(e.file, "nope" in e.message) for e in missing_case] == [(PurePosixPath("constare/a.toml"), True)]
+    assert isinstance(missing_file, list)
+    assert [e.file for e in missing_file] == [PurePosixPath("constare/nope.toml")]
+
+
+def test_errors_from_every_file_are_returned_together(tmp_path: Path) -> None:
+    write(tmp_path, "constare/a.toml", '[[case]]\nname = "a"\nshell = "ls"\n')
+    write(tmp_path, "constare/b.toml", "[[case]\n")
+    write(tmp_path, "constare/c.toml", ONE.format(name="fine"))
+
+    result = load([], tmp_path)
+
+    assert isinstance(result, list)
+    assert [e.file.name for e in result] == ["a.toml", "b.toml"]
