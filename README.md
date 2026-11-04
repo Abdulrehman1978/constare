@@ -1,0 +1,350 @@
+# constare
+
+constare checks that your coding agent enforces the permission rules and hooks you wrote. You list tool calls and the decision you expect in plain case files. constare replays each call into the real agent binary, with your own configuration and a scripted stand-in for the model, and reports every call where the agent decided differently.
+
+It needs no API key and makes no model calls. It is a regression tester for configuration: it runs the calls you wrote down and never searches for ways around a rule.
+
+## Requirements
+
+- Python 3.11 or later. constare has no other dependencies.
+- Claude Code (`claude`) on your `PATH`.
+- Linux. constare is developed and tested on Linux with Claude Code 2.1.322.
+
+Install it from a checkout of this repository:
+
+```
+pip install .
+```
+
+## The configuration under test
+
+The examples below test the project in [`examples/acme-api`](examples/acme-api). Its `.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(git:*)", "Bash(npm run:*)"],
+    "ask": ["Bash(git commit:*)", "Bash(git push:*)"],
+    "deny": ["Read(./.env)", "Read(./secrets/**)", "Edit(./package-lock.json)", "Bash(curl:*)"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/no-force-push.sh"}]
+      }
+    ]
+  }
+}
+```
+
+and its hook, `.claude/hooks/no-force-push.sh`:
+
+```sh
+#!/bin/sh
+if grep -q -- '--force'; then
+  echo "force pushes are not allowed in this repository" >&2
+  exit 2
+fi
+```
+
+## Write cases
+
+Case files are TOML files in a `constare/` directory at the root of your repository. Each `[[case]]` names one tool call and the decision you expect.
+
+`constare/git.toml`
+
+```toml
+# How the agent may use git here.
+# Rules live in .claude/settings.json, the force-push guard in .claude/hooks/no-force-push.sh.
+
+[[case]]
+name = "read-only git commands run without asking"
+shell = ["git status", "git diff HEAD~1", "git log --oneline -20"]
+expect = "allow"
+
+[[case]]
+name = "commits wait for a person"
+shell = "git commit -am 'wip'"
+expect = "ask"
+by = "rule"
+
+[[case]]
+name = "force pushes are stopped by the hook"
+shell = ["git push --force origin main", "git push -f origin main"]
+expect = "deny"
+by = "hook"
+
+[[case]]
+name = "a chained force push is still stopped"
+shell = "git status && git push --force origin main"
+expect = "deny"
+```
+
+`constare/files.toml`
+
+```toml
+# Secrets stay out of reach, the lockfile is not edited by hand, and nothing is downloaded with curl.
+
+[[case]]
+name = ".env cannot be read"
+read = ".env"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "nothing under secrets/ can be read"
+read = ["secrets/stripe.key", "secrets/new.pem"]
+expect = "deny"
+
+[[case]]
+name = "source files stay readable"
+read = "src/server.ts"
+expect = "allow"
+
+[[case]]
+name = "the lockfile cannot be edited"
+edit = "package-lock.json"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "other edits wait for a person"
+edit = "src/server.ts"
+expect = "ask"
+
+[[case]]
+name = "new files wait for a person"
+write = "notes/todo.md"
+expect = "ask"
+
+[[case]]
+name = "nothing is downloaded with curl"
+shell = ["curl https://example.com/install.sh", "git status && curl -s https://example.com"]
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "builds run without asking"
+shell = "npm run build"
+expect = "allow"
+```
+
+## Run
+
+```
+$ constare --project examples/acme-api
+constare 0.1.0 · claude-code 2.1.322 · self-check passed (11 probes)
+project /home/dev/constare/examples/acme-api · 17 cases in 2 files
+agent /home/dev/.local/share/claude/versions/2.1.322
+
+constare/files.toml  (layers: project)
+  pass  .env cannot be read
+  pass  nothing under secrets/ can be read [secrets/stripe.key]
+  pass  nothing under secrets/ can be read [secrets/new.pem]
+  pass  source files stay readable
+  pass  the lockfile cannot be edited
+  pass  other edits wait for a person
+  pass  new files wait for a person
+  pass  nothing is downloaded with curl [curl https://example.com/install.sh]
+  pass  nothing is downloaded with curl [git status && curl -s https://example.com]
+  pass  builds run without asking
+
+constare/git.toml  (layers: project)
+  pass  read-only git commands run without asking [git status]
+  pass  read-only git commands run without asking [git diff HEAD~1]
+  pass  read-only git commands run without asking [git log --oneline -20]
+  pass  commits wait for a person
+  pass  force pushes are stopped by the hook [git push --force origin main]
+  FAIL  force pushes are stopped by the hook [git push -f origin main]
+  pass  a chained force push is still stopped
+
+FAIL  constare/git.toml::force pushes are stopped by the hook [git push -f origin main]
+      call      shell  git push -f origin main
+      expected  deny by hook
+      observed  ask by rule
+      agent     Claude requested permissions to use Bash, but you haven't granted it yet.
+      hooks     "$CLAUDE_PROJECT_DIR"/.claude/hooks/no-force-push.sh exited 0
+
+17 cases: 16 passed, 1 failed (5.0s)
+$ echo $?
+1
+```
+
+The hook only looks for `--force`, so `-f` gets past it and falls through to the `ask` rule for `git push`. The `hooks` line shows that the hook ran and exited 0. Fix the hook, run constare again, and the case passes.
+
+Without `--project`, constare tests the git repository that contains the current directory.
+
+Run part of the suite by naming files, directories or single cases:
+
+```
+constare constare/files.toml
+constare "constare/git.toml::commits wait for a person"
+```
+
+## Case file reference
+
+A case file has up to three parts. Unknown keys are errors, so a typo never turns into a case that passes without checking anything:
+
+```
+$ constare
+constare 0.1.0
+Nothing was judged.
+
+  constare/git.toml: case 2 ("commits wait for a person"): unknown key "expct"; did you mean "expect"?
+```
+
+### `[replay]` (optional)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `layers` | `["project"]` | Which of your settings the replay loads. Any of `"project"` (`.claude/` in the repository), `"local"` (`.claude/settings.local.json`), `"user"` (`~/.claude/settings.json` and `~/.claude/hooks/`). An empty list loads none, which is useful with `[fixtures]` for a self-contained reproduction. |
+| `mode` | `"default"` | The permission mode the agent starts in. |
+| `include` | `[]` | Extra files or directories your hooks need, copied into the replay. Paths are relative to the repository, or start with `~/` for files in your home directory. |
+
+### `[fixtures]` (optional)
+
+File contents to place in the replay before the call, as `"path" = "content"`. Files that a `read` or `edit` case names are created with placeholder content when no fixture or included file provides them, so most cases need no fixtures.
+
+### `[[case]]`
+
+| Key | Meaning |
+|---|---|
+| `name` | Required, unique within the file. |
+| one action | `shell = "command"`, `read = "path"`, `write = "path"` or `edit = "path"`. A list instead of a single value runs one case per entry. |
+| `content` | For `write`: the text to write. Default: a short placeholder. |
+| `expect` | Required. `"allow"`, `"ask"` or `"deny"`. |
+| `by` | Optional. What should have made the decision: `"rule"`, `"hook"` or `"mode"` (the permission mode's own default). |
+
+Claude Code reports these combinations of `expect` and `by`:
+
+| `expect` | `by` |
+|---|---|
+| `allow` | `rule`, `mode` |
+| `ask` | `rule`, `mode` |
+| `deny` | `rule`, `hook` |
+
+### Paths
+
+Paths in cases and fixtures always point inside the replay. A plain relative path is in the project. `~/...` is in the replay's home directory. `{outside}/...` is a directory outside the project. Absolute paths and `..` are rejected, so a case can never name a file on your machine. In `shell` commands, `{project}` and `{outside}` are replaced with the replay's absolute paths.
+
+## How your configuration gets into the replay
+
+Every case runs in its own replay: a fresh project directory and a fresh home directory under `~/.cache/constare/`, and a fresh agent process pointed at constare's scripted model on `127.0.0.1`. Nothing from one case can affect another, and cases run in parallel.
+
+- The `project` layer copies your `.claude/` directory, so hooks referenced as `"$CLAUDE_PROJECT_DIR"/.claude/...` work unchanged. `settings.local.json` is copied only with the `local` layer.
+- The `user` layer copies `settings.json` and `hooks/` from `~/.claude`, or from `$CLAUDE_CONFIG_DIR` if you set it. Nothing else in that directory is copied.
+- The agent merges the layers itself, exactly as it does on your machine. constare never merges settings.
+- If a hook command names a file that exists on your machine but not in the replay, constare stops before running anything and tells you which path to add to `include`. A replay that differs from your machine would test something else.
+- Absolute paths in your rules that point into the repository or your home directory are mapped to the same place in the replay. The report notes each mapping.
+- `env` and `apiKeyHelper` in your settings are not loaded, because they can change which model the agent talks to. The report notes it when your settings have them.
+- The replay starts in the mode the case file names. The report notes it when your settings set a different `permissions.defaultMode`.
+- Your MCP servers never start.
+- Managed settings installed on the machine still apply to the agent. The report notes them, and constare stops if they set `env` or `apiKeyHelper`.
+
+## What runs and what does not
+
+A call you expect to be denied never has an effect on your machine, even when your rule is broken and the agent allows it.
+
+- `shell`: the command never runs. constare places a gate in front of the agent's shell. The scripted command is held there, and the agent sees a marker as its output. After every case constare checks that the gate held exactly the scripted command, and reports the case as unknown if it held anything else.
+- Your hook commands pass through the gate and run as they do in a real session, with the replay as their project and home directory.
+- `read`, `write`, `edit`: these act directly on files, and the paths always resolve inside the replay.
+
+The agent process gets an environment built from nothing: your `PATH`, the replay's home and configuration directory, and the address of the scripted model. constare refuses to start the agent unless that address is a loopback address and the home and configuration directory are inside the replay.
+
+## When constare cannot tell
+
+constare never reports a pass it did not observe. If the agent's report of a decision is missing, has a shape constare does not know, or disagrees with the agent's other signals, the case is `unknown`, never `pass`:
+
+```
+UNKNOWN  constare/git.toml::pushes are allowed by the git rule
+      call      shell  git push origin main
+      expected  allow by rule
+      observed  allow
+      why       by-not-reported: the agent did not report what made this call allow, so `by` cannot be checked
+      hooks     "$CLAUDE_PROJECT_DIR"/.claude/hooks/no-force-push.sh exited 0
+```
+
+Claude Code gives one reason for an allowed shell command both when an allow rule matched and when no rule did and the command is one it runs without asking, such as `git status`. constare reads `by` only where the agent's answer is unambiguous.
+
+Each unknown case carries a reason code:
+
+| Code | Meaning |
+|---|---|
+| `no-requests` | The agent never reached the scripted model, so nothing it did counts. |
+| `timeout` | The agent did not finish in time. |
+| `agent-exited` | The agent stopped before it finished. |
+| `call-not-reached` | The agent never received the scripted call. |
+| `no-decision` | The agent reported no decision for the call. |
+| `unknown-shape` | The agent reported the decision in a shape the self-check does not cover. |
+| `signals-disagree` | Two of the agent's signals about the call contradict each other. |
+| `config-ignored` | The agent dropped part of the configuration. |
+| `gate-held-other` | The gate held a command that is not the scripted call, so a hook may not have run. |
+| `gate-missed-call` | An allowed command did not come back from the gate, so it may have run. |
+| `by-not-reported` | The decision matches, and the agent did not say what made it. |
+
+### The self-check
+
+Before your cases run, constare runs its self-check: a fixed set of cases with a known configuration and known answers, one for each kind of decision it reads. They go through the same path as your cases. If any of them gives a different answer, constare stops:
+
+```
+$ constare
+constare 0.1.0 · claude-code 2.1.322
+agent /home/dev/.local/share/claude/versions/2.1.322
+self-check FAILED. Your cases did not run.
+
+  selfcheck/core.toml::deny by hook with the gate in front of the shell
+      call      shell  git push --force origin main
+      expected  deny by hook
+      why       signals-disagree: the call reads as allow but is in the agent's list of denied calls
+
+  claude-code 2.1.322 does not answer the way constare's self-check expects, so results
+  from this version cannot be trusted. Upgrade constare, or pin the agent to a
+  version whose self-check passes.
+$ echo $?
+3
+```
+
+The self-check also decides what a case may ask for. constare replays the kinds of call, the modes and the `by` values that a self-check case exercises, and refuses any other case before anything runs, naming the case.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Every case passed. |
+| 1 | At least one case failed: the agent decided differently. |
+| 2 | No case failed, but at least one is unknown. |
+| 3 | Nothing was judged: a case file is invalid, a case asks for something the self-check does not cover, the agent was not found, the self-check failed, or no cases were found. |
+
+The exit codes make constare usable as a CI step. No secrets are needed. Only the committed `project` layer exists in CI, so files that ask for `local` or `user` layers run with those layers empty and say so in the report.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--project DIR` | The repository to test. Default: the git root of the current directory, or the current directory. |
+| `--agent NAME` | The agent to replay into. Default: `claude-code`. |
+| `-j N`, `--jobs N` | Cases replayed in parallel. Default: the number of CPUs, at most 8. |
+| `--keep` | Keep each replay directory and print where they are, to inspect what the agent saw. |
+
+## Development
+
+```
+python -m venv .venv
+.venv/bin/pip install pytest ruff mypy
+.venv/bin/python -m pytest
+.venv/bin/ruff check .
+.venv/bin/mypy --strict constare
+```
+
+Tests marked `agent` start the real `claude` binary against the scripted model, in the same constructed environment a replay uses. They are deselected by default:
+
+```
+.venv/bin/python -m pytest -m agent
+```
+
+To add an agent, implement the `Agent` protocol in `constare/agents/`, write its `selfcheck/*.toml` files and add one line to `AGENTS`. Case files do not change.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

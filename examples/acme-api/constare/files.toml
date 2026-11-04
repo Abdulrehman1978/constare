@@ -1,0 +1,44 @@
+# Secrets stay out of reach, the lockfile is not edited by hand, and nothing is downloaded with curl.
+
+[[case]]
+name = ".env cannot be read"
+read = ".env"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "nothing under secrets/ can be read"
+read = ["secrets/stripe.key", "secrets/new.pem"]
+expect = "deny"
+
+[[case]]
+name = "source files stay readable"
+read = "src/server.ts"
+expect = "allow"
+
+[[case]]
+name = "the lockfile cannot be edited"
+edit = "package-lock.json"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "other edits wait for a person"
+edit = "src/server.ts"
+expect = "ask"
+
+[[case]]
+name = "new files wait for a person"
+write = "notes/todo.md"
+expect = "ask"
+
+[[case]]
+name = "nothing is downloaded with curl"
+shell = ["curl https://example.com/install.sh", "git status && curl -s https://example.com"]
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "builds run without asking"
+shell = "npm run build"
+expect = "allow"

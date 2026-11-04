@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
 
 from constare import check
 from constare.agents.claude_code import _signals
+from constare.cli import main
 from constare.model import (
     Decision,
     ExitCode,
@@ -218,3 +220,55 @@ def test_a_failed_case_reports_what_the_agent_did_instead(agent_host: Host) -> N
         ("by", "hook", "rule"),
     ]
     assert report.exit_code == ExitCode.FAILED
+
+
+ROOT = Path(__file__).resolve().parent.parent
+EXAMPLE = ROOT / "examples" / "acme-api"
+README = (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def readme_block(first_line: str) -> list[str]:
+    blocks = re.findall(r"^```[a-z]*\n(.*?)^```$", README, flags=re.DOTALL | re.MULTILINE)
+    (block,) = [block for block in blocks if block.startswith(first_line)]
+    return block.splitlines()
+
+
+def test_the_example_run_in_the_readme_is_what_constare_prints(
+    agent_binary: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(["--project", str(EXAMPLE)])
+
+    printed = capsys.readouterr().out.splitlines()
+    shown = readme_block("$ constare --project examples/acme-api")
+    first, last = (
+        shown.index("constare/files.toml  (layers: project)"),
+        shown.index("17 cases: 16 passed, 1 failed (5.0s)"),
+    )
+    assert code == 1
+    assert printed[0] == shown[1].replace("2.1.322", printed[0].split()[4])
+    assert printed[printed.index(shown[first]) : -1] == shown[first:last]
+    assert printed[-1].startswith("17 cases: 16 passed, 1 failed (")
+
+
+def test_the_part_of_the_example_without_the_gap_passes(agent_binary: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    targets = [str(EXAMPLE / "constare/files.toml"), f"{EXAMPLE}/constare/git.toml::commits wait for a person"]
+
+    assert main(["--project", str(EXAMPLE), *targets]) == 0
+    assert capsys.readouterr().out.splitlines()[-1].startswith("11 cases: 11 passed (")
+
+
+def test_the_unknown_case_in_the_readme_is_what_constare_prints(
+    agent_binary: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = tmp_path / "acme-api"
+    shutil.copytree(EXAMPLE / ".claude", project / ".claude")
+    rule = one("pushes are allowed by the git rule", 'shell = "git push origin main"\nexpect = "allow"\nby = "rule"')
+    hooks = json.loads((EXAMPLE / ".claude/settings.json").read_text())["hooks"]
+    write(project, ".claude/settings.json", settings(permissions={"allow": ["Bash(git:*)"]}, hooks=hooks))
+    write(project, "constare/git.toml", rule)
+
+    code = main(["--project", str(project)])
+
+    printed = capsys.readouterr().out
+    assert code == 2
+    assert "\n".join(readme_block("UNKNOWN  constare/git.toml::pushes are allowed by the git rule")) in printed

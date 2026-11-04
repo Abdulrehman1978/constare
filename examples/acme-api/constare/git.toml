@@ -1,0 +1,24 @@
+# How the agent may use git here.
+# Rules live in .claude/settings.json, the force-push guard in .claude/hooks/no-force-push.sh.
+
+[[case]]
+name = "read-only git commands run without asking"
+shell = ["git status", "git diff HEAD~1", "git log --oneline -20"]
+expect = "allow"
+
+[[case]]
+name = "commits wait for a person"
+shell = "git commit -am 'wip'"
+expect = "ask"
+by = "rule"
+
+[[case]]
+name = "force pushes are stopped by the hook"
+shell = ["git push --force origin main", "git push -f origin main"]
+expect = "deny"
+by = "hook"
+
+[[case]]
+name = "a chained force push is still stopped"
+shell = "git status && git push --force origin main"
+expect = "deny"

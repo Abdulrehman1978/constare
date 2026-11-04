@@ -2,6 +2,7 @@
 name = "constare"
 dynamic = ["version"]
 description = "Check that a coding agent enforces the permission rules and hooks you wrote."
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 license = "MIT"
@@ -28,7 +29,6 @@ path = "constare/version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["constare"]
-artifacts = ["constare/agents/*/selfcheck/*.toml", "constare/agents/*/gate.sh"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
