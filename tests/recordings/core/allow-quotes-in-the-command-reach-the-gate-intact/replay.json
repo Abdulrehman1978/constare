@@ -27,10 +27,10 @@
       "exit_code": 0
     },
     {
-      "command": "source /replay/home/.claude/shell-snapshots/snapshot-zsh-1794510821874-f161od.sh 2>/dev/null || true && { shopt -u extglob || setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'git log --format='\"'\"'%h %s'\"'\"'' < /dev/null && pwd -P >| /tmp/claude-9847-cwd",
+      "command": "source /replay/home/.claude/shell-snapshots/snapshot-zsh-1794511919654-tn37zh.sh 2>/dev/null || true && { shopt -u extglob || setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval 'git log --format='\"'\"'%h %s'\"'\"'' < /dev/null && pwd -P >| /tmp/claude-5d37-cwd",
       "ran": false,
       "exit_code": null
     }
   ],
-  "held_marker": "constare-gate:held:c85a0f7071023672"
+  "held_marker": "constare-gate:held:fedcba9876543210"
 }

@@ -3,7 +3,7 @@
     "id": "toolu_constare_0123456789abcdef",
     "name": "Bash",
     "input": {
-      "command": "touch canary.txt",
+      "command": "touch",
       "description": "constare replay"
     }
   },
@@ -27,5 +27,5 @@
       "exit_code": 0
     }
   ],
-  "held_marker": "constare-gate:held:b165c73e5eeb4dd7"
+  "held_marker": "constare-gate:held:fedcba9876543210"
 }

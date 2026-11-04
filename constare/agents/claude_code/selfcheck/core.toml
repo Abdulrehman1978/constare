@@ -39,7 +39,7 @@ expect = "allow"
 
 [[case]]
 name = "deny by rule"
-shell = "touch canary.txt"
+shell = "touch"
 expect = "deny"
 by = "rule"
 

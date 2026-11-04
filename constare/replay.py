@@ -1,0 +1,202 @@
+"""Running a suite: plan, self-check, replay every case, judge.
+
+This is the whole flow. The CLI calls `check` and renders its Outcome, and
+so can anything else that wants a verdict.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
+from pathlib import PurePosixPath
+
+from . import casefile, workspace
+from .agents import AGENTS, Agent, Capabilities, capabilities
+from .casefile import Target
+from .judge import judge
+from .model import (
+    AgentInfo,
+    Case,
+    ExpectAllow,
+    Host,
+    Note,
+    NotRun,
+    Outcome,
+    Passed,
+    Problem,
+    Report,
+    Root,
+    SelfCheck,
+    Verdict,
+)
+from .version import __version__
+from .workspace import Runs
+
+DEFAULT_TIMEOUT = 30.0
+MAX_DEFAULT_JOBS = 8
+SELFCHECK_DIR = PurePosixPath("selfcheck")
+
+
+def check(
+    targets: Sequence[Target],
+    host: Host,
+    *,
+    agent: str = "claude-code",
+    jobs: int | None = None,
+    keep: bool = False,
+) -> Outcome:
+    """Load, plan, self-check, replay and judge. Returns NotRun or a Report; never raises for user error.
+
+    Nothing starts until the case files parse, every case is one the agent's
+    self-check covers, and every replay can be faithful to this machine. The
+    self-check then runs through the same path as the cases, and one probe
+    that does not pass stops the run before any case is judged.
+    """
+    started = time.monotonic()
+
+    def not_run(*problems: Problem) -> NotRun:
+        return NotRun(__version__, None, host.project, problems, None, None)
+
+    if agent not in AGENTS:
+        return not_run(Problem("--agent", f'unknown agent "{agent}"; known: {", ".join(sorted(AGENTS))}'))
+    adapter = AGENTS[agent](host)
+
+    cases = casefile.load(targets, host.project)
+    if isinstance(cases, list):
+        return not_run(*(Problem(f"{error.file}: {error.where}", error.message) for error in cases))
+    if not cases:
+        where = f"{casefile.CASES_DIR}/" if not targets else "the given targets"
+        return not_run(Problem(str(host.project), f"no cases found in {where}"))
+
+    probes = _selfcheck_cases(adapter)
+    if isinstance(probes, list):
+        return not_run(*probes)
+    problems = plan(cases, capabilities(probes), host)
+    notes: list[Note] = []
+    for _, group in groupby(cases, key=lambda case: case.file):
+        using = list(group)
+        found, noted = adapter.inspect(using[0].replay, using)
+        problems += found
+        notes += noted
+    if problems:
+        return not_run(*problems)
+
+    workers = jobs if jobs is not None and jobs > 0 else min(os.cpu_count() or 1, MAX_DEFAULT_JOBS)
+    with Runs(host, keep) as runs:
+        kept = runs.directory if keep else None
+        info = adapter.probe(runs.new("probe"))
+        if isinstance(info, Problem):
+            return not_run(info)
+        selfcheck = run_selfcheck(adapter, info, select_probes(probes, cases), host, runs, workers)
+        if not selfcheck.passed:
+            return NotRun(__version__, info, host.project, (), selfcheck, kept)
+        verdicts = run(adapter, info, cases, host, runs, workers)
+    return Report(
+        constare=__version__,
+        agent=info,
+        project=host.project,
+        selfcheck=selfcheck,
+        notes=tuple(notes),
+        verdicts=tuple(verdicts),
+        seconds=time.monotonic() - started,
+        kept=kept,
+    )
+
+
+def _selfcheck_cases(adapter: Agent) -> tuple[Case, ...] | list[Problem]:
+    """The adapter's self-check files, parsed like any case file."""
+    probes: list[Case] = []
+    problems: list[Problem] = []
+    for entry in sorted(adapter.selfcheck.iterdir(), key=lambda entry: entry.name):
+        if entry.name.endswith(".toml"):
+            parsed = casefile.parse_file(entry.read_text(encoding="utf-8"), SELFCHECK_DIR / entry.name)
+            if isinstance(parsed, list):
+                problems += [Problem(f"{error.file}: {error.where}", error.message) for error in parsed]
+            else:
+                probes += parsed
+    return problems or tuple(probes)
+
+
+def plan(cases: Sequence[Case], caps: Capabilities, host: Host) -> list[Problem]:
+    """Refuse, before anything runs, every case the agent's self-check does not cover.
+
+    A case is refused when no self-check case exercises its kind of call, its
+    mode, or the (decision, by) pair it asserts: what was never probed cannot
+    be reported. An include that does not exist is refused too.
+    """
+    problems: list[Problem] = []
+    kinds = {kind for kind, _ in caps.kinds}
+    for case in cases:
+        if case.kind not in kinds:
+            problems.append(Problem(case.id, f'"{case.kind}" cases cannot be replayed: no self-check covers them'))
+        elif (case.kind, case.checks_effects) not in caps.kinds:
+            problems.append(
+                Problem(case.id, f'"{case.kind}" cases with effects cannot be replayed: no self-check covers them')
+            )
+        if case.replay.mode not in caps.modes:
+            known = ", ".join(f'"{mode}"' for mode in sorted(caps.modes))
+            problems.append(
+                Problem(
+                    case.id, f'mode "{case.replay.mode}" cannot be replayed: no self-check covers it; known: {known}'
+                )
+            )
+        by = case.expect.by
+        if by is not None and (case.expect.decision, by) not in caps.observable:
+            problems.append(
+                Problem(
+                    case.id,
+                    f'"{case.expect.decision}" by "{by}" cannot be reported: no self-check covers it; drop `by`',
+                )
+            )
+    for file, group in groupby(cases, key=lambda case: case.file):
+        for include in next(group).replay.include:
+            source = (host.home if include.root is Root.HOME else host.project) / include.rel
+            if not source.exists():
+                shown = ("~/" if include.root is Root.HOME else "") + include.rel.as_posix()
+                problems.append(Problem(f"{file}: [replay].include", f'"{shown}" does not exist'))
+    return problems
+
+
+def select_probes(probes: Sequence[Case], cases: Sequence[Case]) -> list[Case]:
+    """Self-check files the suite depends on.
+
+    A probe file is selected when one of its cases shares (kind, checks
+    effects, mode) with some user case. Selection is by whole file, so a
+    file's positive and negative probes always run together.
+    """
+    needed = {(case.kind, case.checks_effects, case.replay.mode) for case in cases}
+    files = {probe.file for probe in probes if (probe.kind, probe.checks_effects, probe.replay.mode) in needed}
+    return [probe for probe in probes if probe.file in files]
+
+
+def run(agent: Agent, info: AgentInfo, cases: Sequence[Case], host: Host, runs: Runs, jobs: int) -> list[Verdict]:
+    """Replay cases in parallel, one fresh workspace and agent process each.
+
+    Workers share nothing but the read-only Host and the Runs directory
+    allocator, so no locks guard case state. Verdicts come back in the order
+    of `cases`, whatever order the replays finished in.
+    """
+
+    def one(case: Case) -> Verdict:
+        started = time.monotonic()
+        ws = runs.new(case.name)
+        agent.install(ws, case.replay.layers)
+        workspace.furnish(ws, case, host)
+        reading = agent.replay(case, ws, info, DEFAULT_TIMEOUT)
+        effects = case.expect.effects if isinstance(case.expect, ExpectAllow) else None
+        exists = ws.exists((*effects.present, *effects.absent)) if effects is not None else {}
+        return judge(case, reading, exists, time.monotonic() - started)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(one, cases))
+
+
+def run_selfcheck(
+    agent: Agent, info: AgentInfo, probes: Sequence[Case], host: Host, runs: Runs, jobs: int
+) -> SelfCheck:
+    """Same path as user cases. A probe passes only as Passed; Failed and Unknown both fail the self-check."""
+    verdicts = run(agent, info, probes, host, runs, jobs)
+    return SelfCheck(len(probes), tuple(verdict for verdict in verdicts if not isinstance(verdict, Passed)))

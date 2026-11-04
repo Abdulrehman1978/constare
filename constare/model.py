@@ -378,6 +378,8 @@ class Report:
     verdicts: tuple[Verdict, ...]
     """In file order, then case order, whatever order the replays finished in."""
     seconds: float
+    kept: Path | None = None
+    """The directory that holds every replay of this run, when the caller asked to keep them."""
 
     @property
     def exit_code(self) -> ExitCode:
@@ -398,6 +400,8 @@ class NotRun:
     problems: tuple[Problem, ...]
     selfcheck: SelfCheck | None
     """Set when the self-check ran and failed; None when the run stopped earlier."""
+    kept: Path | None = None
+    """The directory that holds the self-check's replays, when the caller asked to keep them."""
 
     exit_code: ClassVar[ExitCode] = ExitCode.NOT_RUN
 

@@ -27,6 +27,7 @@ TABLE: Mapping[MetaKey, tuple[Decision, Mechanism | None]] = {
     ("accept", "config", "subcommandResults", None): (Decision.ALLOW, None),
     ("accept", "config", "mode", None): (Decision.ALLOW, Mechanism.MODE),
     ("reject", "config", "rule", None): (Decision.DENY, Mechanism.RULE),
+    ("reject", "config", "rule", "permission-rule"): (Decision.DENY, Mechanism.RULE),
     ("reject", "config", "subcommandResults", "permission-rule"): (Decision.DENY, Mechanism.RULE),
     ("reject", "hook", "hook", "permission-rule"): (Decision.DENY, Mechanism.HOOK),
     ("reject", "config", None, "user-rejected"): (Decision.ASK, None),

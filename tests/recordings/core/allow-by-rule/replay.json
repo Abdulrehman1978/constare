@@ -27,10 +27,10 @@
       "exit_code": 0
     },
     {
-      "command": "source /replay/home/.claude/shell-snapshots/snapshot-zsh-1794510820877-3wauu1.sh 2>/dev/null || true && { shopt -u extglob || setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval ls < /dev/null && pwd -P >| /tmp/claude-a425-cwd",
+      "command": "source /replay/home/.claude/shell-snapshots/snapshot-zsh-1794511919473-qu3t0m.sh 2>/dev/null || true && { shopt -u extglob || setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && { \\builtin unalias -- 'unsetenv'; \\builtin unset -f -- 'unsetenv'; } >/dev/null 2>&1 || true && eval ls < /dev/null && pwd -P >| /tmp/claude-af85-cwd",
       "ran": false,
       "exit_code": null
     }
   ],
-  "held_marker": "constare-gate:held:272b7f3bcddbe1ff"
+  "held_marker": "constare-gate:held:fedcba9876543210"
 }
