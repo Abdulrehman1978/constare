@@ -242,6 +242,8 @@ def _parse_fixtures(table: object, at: Callable[[str], Fail]) -> Mapping[ReplayP
             fail(path)
         elif not isinstance(content, str):
             fail("the content must be a string")
+        elif path in fixtures:
+            fail("names the same file as another fixture")
         else:
             fixtures[path] = content
     return fixtures

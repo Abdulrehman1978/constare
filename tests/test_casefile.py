@@ -278,6 +278,7 @@ def case(body: str) -> str:
         ('[replay]\ninclude = ["{outside}/x"]\n', "[replay].include", "{outside}"),
         ('[fixtures]\n"a.txt" = 3\n', '[fixtures]."a.txt"', "string"),
         ('[fixtures]\n"../a.txt" = "x"\n', '[fixtures]."../a.txt"', '".."'),
+        ('[fixtures]\n"a.txt" = "x"\n"./a.txt" = "y"\n', '[fixtures]."./a.txt"', "same file"),
         ('[cases]\nname = "x"\n', "top level", '"cases"'),
         ('case = "x"\n', "[[case]]", "table"),
         ("[[case]\n", "TOML", "line 1"),
