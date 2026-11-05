@@ -1,0 +1,86 @@
+"""What the shipped Claude Code self-check lets a case file ask for."""
+
+from __future__ import annotations
+
+from importlib.resources import files
+from pathlib import Path, PurePosixPath
+
+import pytest
+
+from constare.agents import capabilities
+from constare.agents.claude_code import MODES, ClaudeCode
+from constare.casefile import parse_file
+from constare.model import Case, Decision, Mechanism
+from constare.replay import plan
+
+from .support import cases, host
+
+SELFCHECK = files("constare.agents.claude_code") / "selfcheck"
+
+
+def probes() -> tuple[Case, ...]:
+    found: list[Case] = []
+    for entry in sorted(SELFCHECK.iterdir(), key=lambda entry: entry.name):
+        parsed = parse_file(entry.read_text(encoding="utf-8"), PurePosixPath("selfcheck") / entry.name)
+        assert isinstance(parsed, tuple), parsed
+        found += parsed
+    return tuple(found)
+
+
+def test_the_adapter_points_at_the_shipped_self_check() -> None:
+    assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == ["core.toml"]
+    assert len(probes()) == 11
+
+
+def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_start() -> None:
+    assert all(probe.replay.layers == frozenset() for probe in probes())
+    assert {probe.replay.mode for probe in probes()} <= set(MODES)
+
+
+def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> None:
+    caps = capabilities(probes())
+
+    assert caps.kinds == {("shell", False), ("read", False), ("write", False), ("edit", False)}
+    assert caps.modes == {"default"}
+    assert caps.observable == {
+        (Decision.ALLOW, Mechanism.RULE),
+        (Decision.ALLOW, Mechanism.MODE),
+        (Decision.ASK, Mechanism.RULE),
+        (Decision.ASK, Mechanism.MODE),
+        (Decision.DENY, Mechanism.RULE),
+        (Decision.DENY, Mechanism.HOOK),
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[[case]]\nname = "x"\nfetch = "https://pastebin.com/"\nexpect = "deny"\n',
+        '[[case]]\nname = "x"\nmcp = "tracker.delete_ticket"\nexpect = "deny"\n',
+        '[[case]]\nname = "x"\nshell = "make"\nexpect = "allow"\neffects = { present = ["dist/out"] }\n',
+        '[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\neffects = { present = ["a.txt"] }\n',
+        '[[case]]\nname = "x"\nedit = "a.txt"\nexpect = "allow"\neffects = { ok = true }\n',
+        '[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\nby = "sandbox"\n',
+        '[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\nby = "hook"\n',
+        '[[case]]\nname = "x"\nshell = "ls"\nexpect = "ask"\nby = "hook"\n',
+        '[[case]]\nname = "x"\nshell = "ls"\nexpect = "deny"\nby = "mode"\n',
+        '[replay]\nmode = "accept-edits"\n[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\n',
+        '[replay]\nmode = "plan"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
+        '[replay]\nmode = "bypass"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
+    ],
+)
+def test_a_case_no_probe_covers_is_refused_and_named(tmp_path: Path, text: str) -> None:
+    problems = plan(cases(text), capabilities(probes()), host(tmp_path))
+
+    assert [problem.where for problem in problems] == ["constare/cases.toml::x"]
+
+
+def test_a_case_the_probes_cover_is_accepted(tmp_path: Path) -> None:
+    text = (
+        '[[case]]\nname = "a"\nshell = "git push --force"\nexpect = "deny"\nby = "hook"\n'
+        '[[case]]\nname = "b"\nread = ".env"\nexpect = "deny"\nby = "rule"\n'
+        '[[case]]\nname = "c"\nwrite = "a.txt"\nexpect = "ask"\nby = "mode"\n'
+        '[[case]]\nname = "d"\nedit = "a.txt"\nexpect = "allow"\nby = "rule"\n'
+    )
+
+    assert plan(cases(text), capabilities(probes()), host(tmp_path)) == []
