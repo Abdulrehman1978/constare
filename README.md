@@ -237,7 +237,7 @@ Every case runs in its own replay: a fresh project directory and a fresh home di
 - The agent merges the layers itself, exactly as it does on your machine. constare never merges settings.
 - If a hook command names a file that exists on your machine but not in the replay, constare stops before running anything and tells you which path to add to `include`. A replay that differs from your machine would test something else.
 - Absolute paths in your rules that point into the repository or your home directory are mapped to the same place in the replay. The report notes each mapping.
-- `env` and `apiKeyHelper` in your settings are not loaded, because they can change which model the agent talks to. The report notes it when your settings have them.
+- `env` and `apiKeyHelper` in your settings are not loaded. Variables set through `env` override the environment the agent is started with, so they could point a replay at a real model. The report notes it when your settings have them, and a hook that relies on such a variable runs without it.
 - The replay starts in the mode the case file names. The report notes it when your settings set a different `permissions.defaultMode`.
 - Your MCP servers never start.
 - Managed settings installed on the machine still apply to the agent. The report notes them, and constare stops if they set `env` or `apiKeyHelper`.

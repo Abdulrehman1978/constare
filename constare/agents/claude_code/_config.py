@@ -35,9 +35,9 @@ MANAGED_SETTINGS = Path("/etc/claude-code/managed-settings.json")
 CONFIG_DIR_VARIABLE = "CLAUDE_CONFIG_DIR"
 DECIDING_HOOK_EVENTS = ("PreToolUse", "PermissionRequest")
 CONNECTION_KEYS = ("env", "apiKeyHelper")
-"""Settings that say how the agent reaches and signs in to its model. Variables set through
-`env` win over the environment the agent was started with, so a replay that loaded them
-could leave the scripted model for a real one. A replay never loads these keys."""
+"""Settings that set the agent's environment and how it signs in to its model. Variables
+set through `env` win over the environment the agent was started with, so a replay that
+loaded them could leave the scripted model for a real one. A replay never loads these keys."""
 PATH_SETTINGS = ("permissions", "sandbox")
 """The parts of a settings file whose strings can hold paths that `map_paths` rewrites."""
 PROJECT_VARIABLES = ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR")
@@ -185,7 +185,7 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
             listed = f" ({', '.join(names)})" if names else ""
             note(
                 f"{shown} sets {' and '.join(dropped)}{listed}; a replay does not load them, "
-                "because they can change which model the agent talks to"
+                "because it sets the agent's environment and model connection itself"
             )
         permissions = settings.get("permissions")
         default_mode = permissions.get("defaultMode") if isinstance(permissions, dict) else None
