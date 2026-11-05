@@ -32,11 +32,16 @@ shell = "ls"
 expect = "allow"
 by = "rule"
 
+# No `by` here: the agent gives this command the reason it also gives a
+# command that no rule matched and that it runs without asking.
 [[case]]
 name = "allow, quotes in the command reach the gate intact"
 shell = "git log --format='%h %s'"
 expect = "allow"
 
+# The agent reports a denial of exactly the command a rule names in one shape
+# and a denial of that command with arguments in another. This case is the
+# first shape and the chained case below is the second.
 [[case]]
 name = "deny by rule"
 shell = "touch"
