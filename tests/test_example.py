@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from constare.agents import Capabilities, capabilities
-from constare.agents.claude_code import ClaudeCode
+from constare.agents.claude_code import ClaudeCode, _config
 from constare.casefile import load, parse_file
 from constare.cli import main
 from constare.model import Decision, Host, Mechanism
@@ -51,7 +51,8 @@ def test_the_example_hook_is_executable() -> None:
     assert (EXAMPLE / ".claude/hooks/no-force-push.sh").stat().st_mode & 0o111 == 0o111
 
 
-def test_the_example_can_be_replayed_as_it_is(tmp_path: Path) -> None:
+def test_the_example_can_be_replayed_as_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_config, "MANAGED_SETTINGS", tmp_path / "no-managed-settings.json")
     host = example_host(tmp_path)
     cases = load([], EXAMPLE)
     assert isinstance(cases, tuple)
@@ -70,7 +71,12 @@ def test_the_readme_lists_the_mechanisms_the_self_check_covers() -> None:
     assert listed == selfcheck_capabilities().observable
 
 
-def test_the_readme_shows_what_a_misspelt_key_prints(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_readme_shows_what_a_misspelt_key_prints(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A case file that does not parse stops the run before the agent is looked for;
+    # the empty PATH keeps this test from ever finding one.
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     project = tmp_path / "acme-api"
     shutil.copytree(EXAMPLE, project)
     git = project / "constare" / "git.toml"

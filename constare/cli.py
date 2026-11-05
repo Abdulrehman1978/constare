@@ -44,8 +44,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"constare {__version__}")
     try:
         args = parser.parse_args(argv)
-    except SystemExit as exit:
-        return ExitCode.PASSED if exit.code == 0 else ExitCode.NOT_RUN
+    except SystemExit as stopped:
+        return ExitCode.PASSED if stopped.code == 0 else ExitCode.NOT_RUN
 
     if args.project is not None and not args.project.is_dir():
         print(f"constare: --project {args.project} is not a directory", file=sys.stderr)
