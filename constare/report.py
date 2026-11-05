@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from itertools import groupby
 from typing import assert_never
 
 from .model import (
+    JSON,
     Action,
     Case,
     Edit,
+    ExpectAllow,
+    Expectation,
     Failed,
     Fetch,
     Layer,
@@ -17,8 +21,10 @@ from .model import (
     Outcome,
     Passed,
     Read,
+    Reading,
     Report,
     Seen,
+    SelfCheck,
     Shell,
     Unknown,
     Verdict,
@@ -177,3 +183,132 @@ def _said(reading: Seen) -> list[str]:
     """What the agent said about the call, and how each hook that ran for it exited."""
     lines = [_row("agent", reading.detail)] if reading.detail is not None else []
     return lines + [_row("hooks", f"{hook.command} exited {hook.exit_code}") for hook in reading.hooks]
+
+
+SCHEMA = 1
+"""The version of the JSON document. It changes when a key is removed, renamed or given another meaning."""
+
+STATUS: dict[type[Verdict], str] = {Passed: "passed", Failed: "failed", Unknown: "unknown"}
+
+
+def machine(outcome: Outcome) -> str:
+    """The JSON report: one document with the same keys whether or not cases were judged.
+
+    `status` is "judged" when cases ran. It is "not-run" when nothing was
+    judged: `cases` is then empty, and `problems` or the self-check's
+    `failures` say what stopped the run. `agent` is null when the run stopped
+    before an agent was found, and `selfcheck` is null when it stopped before
+    the self-check. The text is ASCII, so it can be written whatever the
+    encoding of the stream.
+    """
+    report = outcome if isinstance(outcome, Report) else None
+    verdicts = report.verdicts if report is not None else ()
+    agent = outcome.agent
+    document: dict[str, JSON] = {
+        "schema": SCHEMA,
+        "constare": outcome.constare,
+        "agent": {"id": agent.id, "version": agent.version, "binary": str(agent.binary)} if agent is not None else None,
+        "project": str(outcome.project),
+        "kept": str(outcome.kept) if outcome.kept is not None else None,
+        "status": "judged" if report is not None else "not-run",
+        "selfcheck": _selfcheck_entry(outcome.selfcheck),
+        "notes": [{"file": note.file, "text": note.text} for note in (report.notes if report is not None else ())],
+        "problems": [
+            {"where": problem.where, "text": problem.text}
+            for problem in (outcome.problems if isinstance(outcome, NotRun) else ())
+        ],
+        "summary": {
+            "cases": len(verdicts),
+            **{word: sum(type(verdict) is kind for verdict in verdicts) for kind, word in STATUS.items()},
+            "exit_code": int(outcome.exit_code),
+            "seconds": round(report.seconds, 2) if report is not None else None,
+        },
+        "cases": [_case_entry(verdict) for verdict in verdicts],
+    }
+    return json.dumps(document, indent=2) + "\n"
+
+
+def _selfcheck_entry(selfcheck: SelfCheck | None) -> JSON:
+    if selfcheck is None:
+        return None
+    return {
+        "passed": selfcheck.passed,
+        "probes": selfcheck.probes,
+        "failures": [_case_entry(failure) for failure in selfcheck.failures],
+    }
+
+
+def _case_entry(verdict: Verdict) -> JSON:
+    """One case: what was called, what was expected, what the agent did, and how the two differ.
+
+    A passed or failed case carries `mismatches`, empty for a pass. An
+    unknown case carries `unknown` in its place, with the reason code and a
+    sentence for people. `observed` is null when the call could not be
+    observed at all.
+    """
+    case = verdict.case
+    entry: dict[str, JSON] = {
+        "id": case.id,
+        "file": str(case.file),
+        "name": case.name,
+        "status": STATUS[type(verdict)],
+        "call": _call_entry(case),
+        "expected": _expected_entry(case.expect),
+        "observed": _observed_entry(verdict.reading),
+    }
+    if isinstance(verdict, Unknown):
+        entry["unknown"] = {"reason": verdict.reason.value, "detail": verdict.detail}
+    else:
+        entry["mismatches"] = [
+            {"what": mismatch.what, "expected": mismatch.expected, "observed": mismatch.observed}
+            for mismatch in (verdict.mismatches if isinstance(verdict, Failed) else ())
+        ]
+    entry["seconds"] = round(verdict.seconds, 2)
+    return entry
+
+
+def _call_entry(case: Case) -> JSON:
+    """The call as the case file wrote it. `runs` says whether the case lets the call execute to check its effects."""
+    fields: dict[str, JSON]
+    match case.action:
+        case Shell(command):
+            fields = {"command": command}
+        case Read(path) | Edit(path):
+            fields = {"path": str(path)}
+        case Write(path, content):
+            fields = {"path": str(path), "content": content}
+        case Fetch(url):
+            fields = {"url": url}
+        case McpCall(server, tool, arguments):
+            fields = {"server": server, "tool": tool, "input": dict(arguments)}
+        case _:
+            assert_never(case.action)
+    return {"action": case.kind, **fields, "runs": case.checks_effects}
+
+
+def _expected_entry(expect: Expectation) -> JSON:
+    effects = expect.effects if isinstance(expect, ExpectAllow) else None
+    return {
+        "decision": expect.decision.value,
+        "by": expect.by.value if expect.by is not None else None,
+        "effects": {
+            "present": [str(path) for path in effects.present],
+            "absent": [str(path) for path in effects.absent],
+            "ok": effects.ok,
+            "output": effects.output,
+        }
+        if effects is not None
+        else None,
+    }
+
+
+def _observed_entry(reading: Reading) -> JSON:
+    if not isinstance(reading, Seen):
+        return None
+    return {
+        "decision": reading.decision.value,
+        "by": reading.by.value if reading.by is not None else None,
+        "detail": reading.detail,
+        "hooks": [{"command": hook.command, "exit_code": hook.exit_code} for hook in reading.hooks],
+        "result": {"ok": reading.result.ok, "text": reading.result.text} if reading.result is not None else None,
+    }
