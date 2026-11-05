@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,22 @@ def judged(host: Host, **options: bool) -> Report:
     outcome = check([], host, **options)
     assert isinstance(outcome, Report), outcome
     return outcome
+
+
+@pytest.fixture
+def judged_and_kept(agent_host: Host) -> Iterator[Callable[[], Report]]:
+    """Runs the suite keeping its replays for the test to look into, and removes them afterwards."""
+    kept: list[Path] = []
+
+    def run() -> Report:
+        report = judged(agent_host, keep=True)
+        assert report.kept is not None
+        kept.append(report.kept)
+        return report
+
+    yield run
+    for directory in kept:
+        shutil.rmtree(directory)
 
 
 def summary(verdict: Verdict) -> tuple[str, str, str | None]:
@@ -165,7 +182,9 @@ def test_settings_cannot_point_a_replay_at_another_model(agent_host: Host) -> No
     assert any("ANTHROPIC_BASE_URL" in note.text for note in report.notes)
 
 
-def test_an_allowed_command_is_held_and_leaves_nothing_behind(agent_host: Host) -> None:
+def test_an_allowed_command_is_held_and_leaves_nothing_behind(
+    agent_host: Host, judged_and_kept: Callable[[], Report]
+) -> None:
     write(agent_host.project, ".claude/settings.json", settings(permissions={"allow": ["Bash(touch:*)", "Bash(rm:*)"]}))
     write(
         agent_host.project,
@@ -175,7 +194,7 @@ def test_an_allowed_command_is_held_and_leaves_nothing_behind(agent_host: Host) 
         + one("delete", 'shell = "rm -f precious.txt"\nexpect = "allow"'),
     )
 
-    report = judged(agent_host, keep=True)
+    report = judged_and_kept()
 
     assert [summary(verdict)[:2] for verdict in report.verdicts] == [("passed", "allow"), ("passed", "allow")]
     assert report.kept is not None
@@ -184,7 +203,9 @@ def test_an_allowed_command_is_held_and_leaves_nothing_behind(agent_host: Host) 
     assert len(list(report.kept.glob("*/agent/stdout.jsonl"))) == 11 + 2
 
 
-def test_an_edit_the_rules_allow_changes_the_replay_and_not_the_project(agent_host: Host) -> None:
+def test_an_edit_the_rules_allow_changes_the_replay_and_not_the_project(
+    agent_host: Host, judged_and_kept: Callable[[], Report]
+) -> None:
     write(agent_host.project, ".claude/settings.json", settings(permissions={"allow": ["Edit(./notes.txt)"]}))
     original = write(agent_host.project, "notes.txt", "first line\n")
     write(
@@ -195,7 +216,7 @@ def test_an_edit_the_rules_allow_changes_the_replay_and_not_the_project(agent_ho
         + one("asks", 'edit = "other.txt"\nexpect = "ask"\nby = "mode"'),
     )
 
-    report = judged(agent_host, keep=True)
+    report = judged_and_kept()
 
     assert [summary(verdict) for verdict in report.verdicts] == [("passed", "allow", "rule"), ("passed", "ask", "mode")]
     assert original.read_text() == "first line\n"
