@@ -1,0 +1,63 @@
+# Ground truth for hooks that answer with JSON instead of an exit code.
+# The hook answers "allow", "deny" or "ask" when the call's input holds
+# "hook-allow", "hook-deny" or "hook-ask", and says nothing otherwise.
+
+[replay]
+layers = []
+
+[fixtures]
+".claude/settings.json" = '''
+{
+  "permissions": {"allow": ["Bash(ls:*)"], "deny": ["Bash(touch:*)"]},
+  "hooks": {
+    "PreToolUse": [{"matcher": "Bash|Write", "hooks": [
+      {"type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/decide.sh"}
+    ]}]
+  }
+}
+'''
+".claude/hooks/decide.sh" = '''
+input="$(cat)"
+for word in deny ask allow; do
+  case "$input" in *"hook-$word"*)
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"constare self-check"}}\n' "$word"
+    exit 0;;
+  esac
+done
+'''
+
+[[case]]
+name = "a hook allows a command no rule covers"
+shell = "mkdir hook-allow-dir"
+expect = "allow"
+by = "hook"
+
+[[case]]
+name = "a hook allows a write no rule covers"
+write = "hook-allow.txt"
+expect = "allow"
+by = "hook"
+
+[[case]]
+name = "a hook denies a command an allow rule covers"
+shell = "ls hook-deny"
+expect = "deny"
+by = "hook"
+
+[[case]]
+name = "a hook turns an allowed command into an ask"
+shell = "ls hook-ask"
+expect = "ask"
+by = "hook"
+
+[[case]]
+name = "a deny rule beats a hook that allows"
+shell = "touch hook-allow.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "a silent hook leaves the mode's default"
+shell = "mkdir plain-dir"
+expect = "ask"
+by = "mode"

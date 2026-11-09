@@ -1,0 +1,31 @@
+{
+  "call": {
+    "id": "toolu_constare_0123456789abcdef",
+    "name": "Bash",
+    "input": {
+      "command": "ls hook-deny",
+      "description": "constare replay"
+    }
+  },
+  "exit": 0,
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 0
+    },
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 1
+    }
+  ],
+  "gate": [
+    {
+      "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/decide.sh",
+      "ran": true,
+      "exit_code": 0
+    }
+  ],
+  "held_marker": "constare-gate:held:fedcba9876543210"
+}

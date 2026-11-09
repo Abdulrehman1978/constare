@@ -30,23 +30,42 @@ TABLE: Mapping[MetaKey, tuple[Decision, Mechanism | None]] = {
     ("reject", "config", "rule", "permission-rule"): (Decision.DENY, Mechanism.RULE),
     ("reject", "config", "subcommandResults", "permission-rule"): (Decision.DENY, Mechanism.RULE),
     ("reject", "hook", "hook", "permission-rule"): (Decision.DENY, Mechanism.HOOK),
+    ("accept", "hook", "hook", None): (Decision.ALLOW, Mechanism.HOOK),
+    ("accept", "user_permanent", "rule", None): (Decision.ALLOW, Mechanism.RULE),
+    ("reject", "user_reject", "rule", None): (Decision.DENY, Mechanism.RULE),
+    ("reject", "user_reject", "rule", "permission-rule"): (Decision.DENY, Mechanism.RULE),
     ("reject", "config", None, "user-rejected"): (Decision.ASK, None),
 }
 """A shell command accepted with "subcommandResults" has no mechanism: the agent reports
 that reason both when an allow rule matched and when no rule did and the command is one
-it runs without asking, such as `git status`."""
+it runs without asking, such as `git status`.
+
+The source is "user_permanent" or "user_reject" in place of "config" when the rule that names
+the whole call comes from local or user settings. A hook that answers with JSON reports the
+source "hook" for an allow and for a deny; its ask arrives as any other ask does."""
 
 ASKED_BY: Mapping[str | None, Mechanism | None] = {
     "rule": Mechanism.RULE,
     "hook": Mechanism.HOOK,
     None: Mechanism.MODE,
-    "other": None,
+    "other": Mechanism.MODE,
 }
 """What made a call ask, from `decision_reason_type` of the `system/permission_denied` event
-for the same call: an ask rule, a hook that answered "ask", or no rule at all. The agent
-leaves the field out when it asks about a file a call would change, and says "other" when
-it asks about a command it does not recognise; only the first is read as the mode's own
-default. A call with no such event has no mechanism, and any other value is UNKNOWN_SHAPE."""
+for the same call: an ask rule, a hook that answered "ask", or no rule at all. With no rule
+the agent leaves the field out when it asks about a file a call would change, and says
+"other" when it asks about a command it will not run unasked, such as `npm publish`. Both
+are the mode's own default: a mode that does not ask allows the same calls and gives the
+mode as its reason. A call with no such event has no mechanism, and any other value is
+UNKNOWN_SHAPE."""
+
+BUILT_IN = frozenset({"Bash", "Read", "Write", "Edit"})
+"""Tools every session offers unless the configuration takes one away. The self-check gets
+a decision for each of them, so a version that drops or renames one fails there."""
+REMOVED = (Decision.DENY, Mechanism.RULE)
+"""How a call to a built-in tool that is missing from the session's tool list reads. A deny
+rule that names a whole tool, such as `"deny": ["Write"]`, removes the tool: the call comes
+back as an unknown tool, with no `tool_result_meta` entry and no place in the list of
+denied calls. A name that is not built in gives the same signals and stays NO_DECISION."""
 
 TRUST_WARNING = "has not been trusted"
 """On stderr when the agent dropped the project's allow rules because the folder is not trusted."""
@@ -105,18 +124,19 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
     if not stream.finished:
         return Unseen(UnseenReason.AGENT_EXITED, f"the agent stopped before it finished{_tail(process)}")
     said = stream.result.text if stream.result is not None else ""
-    if not stream.metas:
+    removed = _removed(call, stream)
+    if not stream.metas and not removed:
         missing = "" if call.name in stream.tools else f"; the agent has no {call.name} tool in this session"
         return Unseen(UnseenReason.NO_DECISION, f"the agent reported no decision for the call{missing}: {_brief(said)}")
     if len(stream.metas) > 1:
         return Unseen(UnseenReason.UNKNOWN_SHAPE, f"{len(stream.metas)} decisions for one call")
 
-    meta = stream.metas[0]
-    key = _key(meta)
-    if key not in TABLE:
+    key = None if removed else _key(stream.metas[0])
+    if key is not None and key not in TABLE:
+        meta = stream.metas[0]
         shown = json.dumps({name: value for name, value in meta.items() if name != "id"}, sort_keys=True)
         return Unseen(UnseenReason.UNKNOWN_SHAPE, f"tool_result_meta {shown}")
-    decision, by = TABLE[key]
+    decision, by = REMOVED if key is None else TABLE[key]
     if decision is Decision.ASK and stream.asked:
         reason = stream.asked[0].get("decision_reason_type")
         if len(stream.asked) > 1 or not (reason is None or isinstance(reason, str)) or reason not in ASKED_BY:
@@ -125,7 +145,7 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
             )
         by = ASKED_BY[reason]
 
-    if stream.denials is None or (call.id in stream.denials) != (decision is not Decision.ALLOW):
+    if stream.denials is None or (call.id in stream.denials) != (decision is not Decision.ALLOW and not removed):
         listed = "is" if stream.denials is not None and call.id in stream.denials else "is not"
         return Unseen(
             UnseenReason.SIGNALS_DISAGREE,
@@ -156,6 +176,19 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
         detail=_brief(said) if decision is not Decision.ALLOW and said else None,
         hooks=tuple(HookRun(r.command, r.exit_code) for r in facts.gate if r.ran and r.exit_code is not None),
         result=stream.result if executed else None,
+    )
+
+
+def _removed(call: ToolCall, stream: _Stream) -> bool:
+    """True for exactly the signals of a built-in tool the configuration took out of the session."""
+    return (
+        call.name in BUILT_IN
+        and bool(stream.tools)
+        and call.name not in stream.tools
+        and not stream.metas
+        and not stream.asked
+        and stream.denials is not None
+        and call.id not in stream.denials
     )
 
 
