@@ -1,0 +1,24 @@
+# Ground truth for file calls that are allowed and really change a file.
+# Without these cases a `write` or `edit` case with `effects` is refused at
+# plan time. The shell cases with `effects` are in sandbox.toml.
+
+[replay]
+layers = []
+
+[fixtures]
+".claude/settings.json" = '{"permissions": {"allow": ["Edit(./notes.txt)", "Edit(./new.txt)"]}}'
+"notes.txt" = "first line\n"
+
+[[case]]
+name = "an allowed edit succeeds"
+edit = "notes.txt"
+expect = "allow"
+by = "rule"
+effects = { ok = true }
+
+[[case]]
+name = "an allowed write lands"
+write = "new.txt"
+expect = "allow"
+by = "rule"
+effects = { present = ["new.txt"], ok = true }

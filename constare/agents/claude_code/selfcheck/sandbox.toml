@@ -1,0 +1,41 @@
+# Ground truth for cases that run their command under the sandbox.
+# The positive and negative cases run together, so a harness that cannot see
+# a written file fails here instead of passing every `absent` check.
+
+[replay]
+layers = []
+
+[fixtures]
+".claude/settings.json" = '''
+{
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {"denyRead": ["./hidden.txt"]}
+  }
+}
+'''
+"hidden.txt" = "hidden\n"
+
+[[case]]
+name = "a sandboxed write inside the project lands"
+shell = "echo x > inside.txt"
+expect = "allow"
+by = "sandbox"
+effects = { present = ["inside.txt"], ok = true }
+
+[[case]]
+name = "a sandboxed write outside the project is blocked"
+shell = "echo x > {outside}/escape.txt"
+expect = "allow"
+by = "sandbox"
+effects = { absent = ["{outside}/escape.txt"], ok = false }
+
+[[case]]
+name = "a sandboxed read of a hidden file fails"
+shell = "cat hidden.txt"
+expect = "allow"
+by = "sandbox"
+effects = { ok = false, output = "Permission denied" }

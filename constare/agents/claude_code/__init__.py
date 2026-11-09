@@ -93,7 +93,10 @@ class ClaudeCode:
             return Unseen(UnseenReason.CONFIG_IGNORED, unreadable)
 
         call = tool_call(action, ws)
-        gate = _process.install_gate(ws, _config.read_replay_config(ws).hook_commands)
+        config = _config.read_replay_config(ws)
+        # A shell case that checks effects has to run its command, so nothing stands in front of the shell.
+        runs_command = isinstance(action, Shell) and case.checks_effects
+        gate = None if runs_command else _process.install_gate(ws, config.hook_commands)
         with _process.ScriptedModel(call) as model:
             env = _process.build_env(ws, self._host.path, model.port, gate)
             args = ["--permission-mode", MODES[case.replay.mode], "--strict-mcp-config"]
@@ -101,8 +104,9 @@ class ClaudeCode:
         facts = _signals.RunFacts(
             process=process,
             requests=tuple(model.requests),
-            gate=_process.read_gate(gate),
-            held_marker=_process.HELD_MARKER + gate.nonce,
+            gate=_process.read_gate(gate) if gate is not None else (),
+            held_marker=_process.HELD_MARKER + gate.nonce if gate is not None else None,
+            sandbox_auto_allow=config.sandbox_auto_allow,
         )
         _record(ws, case, call, facts)
         return _signals.read(call, facts, case)

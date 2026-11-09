@@ -38,7 +38,8 @@ CONNECTION_KEYS = ("env", "apiKeyHelper")
 """Settings that set the agent's environment and how it signs in to its model. Variables
 set through `env` win over the environment the agent was started with, so a replay that
 loaded them could leave the scripted model for a real one. A replay never loads these keys."""
-PATH_SETTINGS = ("permissions", "sandbox")
+SANDBOX_KEY = "sandbox"
+PATH_SETTINGS = ("permissions", SANDBOX_KEY)
 """The parts of a settings file whose strings can hold paths that `map_paths` rewrites."""
 PROJECT_VARIABLES = ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR")
 HOME_VARIABLES = ("${HOME}", "$HOME")
@@ -406,6 +407,8 @@ class ReplayConfig:
     """
 
     hook_commands: tuple[str, ...]
+    sandbox_auto_allow: bool = False
+    """True when the settings turn the sandbox on and let a sandboxed command run without asking."""
 
 
 def read_replay_config(ws: Workspace) -> ReplayConfig:
@@ -414,4 +417,24 @@ def read_replay_config(ws: Workspace) -> ReplayConfig:
         settings = _load(path) if path.is_file() else None
         if settings is not None:
             commands += _hook_commands(settings)
-    return ReplayConfig(tuple(dict.fromkeys(commands)))
+    return ReplayConfig(tuple(dict.fromkeys(commands)), sandbox_auto_allow=_sandbox_auto_allow(ws))
+
+
+def _sandbox_auto_allow(ws: Workspace) -> bool:
+    """Whether the replay's settings, merged as the agent merges them, auto-allow sandboxed commands.
+
+    The layer that wins is the first to set a key: local, then project, then
+    user. The agent auto-allows by default once the sandbox is on, so only an
+    explicit `false` turns that off.
+    """
+    project, local, user = _replay_settings(ws)
+
+    def setting(name: str) -> object:
+        for path in (local, project, user):
+            settings = _load(path) if path.is_file() else None
+            sandbox = settings.get(SANDBOX_KEY) if settings is not None else None
+            if isinstance(sandbox, dict) and name in sandbox:
+                return sandbox[name]
+        return None
+
+    return setting("enabled") is True and setting("autoAllowBashIfSandboxed") is not False

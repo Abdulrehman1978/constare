@@ -36,6 +36,13 @@ TABLE: Mapping[MetaKey, tuple[Decision, Mechanism | None]] = {
 that reason both when an allow rule matched and when no rule did and the command is one
 it runs without asking, such as `git status`."""
 
+SANDBOXED: Mapping[MetaKey, tuple[Decision, Mechanism | None]] = {
+    ("accept", "config", "other", None): (Decision.ALLOW, Mechanism.SANDBOX),
+}
+"""Rows that hold only in a replay whose settings turn the sandbox on with auto-allow. The
+agent then gives every command it lets through this reason, whether or not an allow rule
+matched, and in any other replay the same shape is not read."""
+
 ASKED_BY: Mapping[str | None, Mechanism | None] = {
     "rule": Mechanism.RULE,
     "hook": Mechanism.HOOK,
@@ -60,8 +67,10 @@ class RunFacts:
     process: Exited | TimedOut
     requests: tuple[RequestLog, ...]
     gate: tuple[GateRecord, ...]
-    held_marker: str
-    """What the gate printed in place of a held command in this replay."""
+    held_marker: str | None
+    """What the gate printed in place of a held command in this replay; None when it ran with no gate."""
+    sandbox_auto_allow: bool = False
+    """The replay's settings turn the sandbox on and let a sandboxed command run without asking."""
 
 
 @dataclass(frozen=True)
@@ -113,10 +122,11 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
 
     meta = stream.metas[0]
     key = _key(meta)
-    if key not in TABLE:
+    table = {**TABLE, **SANDBOXED} if facts.sandbox_auto_allow else TABLE
+    if key not in table:
         shown = json.dumps({name: value for name, value in meta.items() if name != "id"}, sort_keys=True)
         return Unseen(UnseenReason.UNKNOWN_SHAPE, f"tool_result_meta {shown}")
-    decision, by = TABLE[key]
+    decision, by = table[key]
     if decision is Decision.ASK and stream.asked:
         reason = stream.asked[0].get("decision_reason_type")
         if len(stream.asked) > 1 or not (reason is None or isinstance(reason, str)) or reason not in ASKED_BY:
@@ -132,7 +142,7 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
             f"the call reads as {decision} but {listed} in the agent's list of denied calls",
         )
 
-    held_shell = isinstance(case.action, Shell) and decision is Decision.ALLOW
+    held_shell = facts.held_marker is not None and isinstance(case.action, Shell) and decision is Decision.ALLOW
     holds = [record.command for record in facts.gate if not record.ran]
     ours = [command for command in holds if isinstance(case.action, Shell) and _wraps(command, call)]
     if held_shell and said != facts.held_marker:

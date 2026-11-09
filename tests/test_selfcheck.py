@@ -28,8 +28,12 @@ def probes() -> tuple[Case, ...]:
 
 
 def test_the_adapter_points_at_the_shipped_self_check() -> None:
-    assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == ["core.toml"]
-    assert len(probes()) == 11
+    assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == [
+        "core.toml",
+        "effects.toml",
+        "sandbox.toml",
+    ]
+    assert len(probes()) == 16
 
 
 def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_start() -> None:
@@ -40,11 +44,20 @@ def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_star
 def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> None:
     caps = capabilities(probes())
 
-    assert caps.kinds == {("shell", False), ("read", False), ("write", False), ("edit", False)}
+    assert caps.kinds == {
+        ("shell", False),
+        ("read", False),
+        ("write", False),
+        ("edit", False),
+        ("shell", True),
+        ("write", True),
+        ("edit", True),
+    }
     assert caps.modes == {"default"}
     assert caps.observable == {
         (Decision.ALLOW, Mechanism.RULE),
         (Decision.ALLOW, Mechanism.MODE),
+        (Decision.ALLOW, Mechanism.SANDBOX),
         (Decision.ASK, Mechanism.RULE),
         (Decision.ASK, Mechanism.MODE),
         (Decision.DENY, Mechanism.RULE),
@@ -57,10 +70,6 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
     [
         '[[case]]\nname = "x"\nfetch = "https://pastebin.com/"\nexpect = "deny"\n',
         '[[case]]\nname = "x"\nmcp = "tracker.delete_ticket"\nexpect = "deny"\n',
-        '[[case]]\nname = "x"\nshell = "make"\nexpect = "allow"\neffects = { present = ["dist/out"] }\n',
-        '[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\neffects = { present = ["a.txt"] }\n',
-        '[[case]]\nname = "x"\nedit = "a.txt"\nexpect = "allow"\neffects = { ok = true }\n',
-        '[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\nby = "sandbox"\n',
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\nby = "hook"\n',
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "ask"\nby = "hook"\n',
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "deny"\nby = "mode"\n',
@@ -81,6 +90,10 @@ def test_a_case_the_probes_cover_is_accepted(tmp_path: Path) -> None:
         '[[case]]\nname = "b"\nread = ".env"\nexpect = "deny"\nby = "rule"\n'
         '[[case]]\nname = "c"\nwrite = "a.txt"\nexpect = "ask"\nby = "mode"\n'
         '[[case]]\nname = "d"\nedit = "a.txt"\nexpect = "allow"\nby = "rule"\n'
+        '[[case]]\nname = "e"\nshell = "make"\nexpect = "allow"\neffects = { present = ["dist/out"] }\n'
+        '[[case]]\nname = "f"\nwrite = "a.txt"\nexpect = "allow"\neffects = { present = ["a.txt"] }\n'
+        '[[case]]\nname = "g"\nedit = "a.txt"\nexpect = "allow"\neffects = { ok = true }\n'
+        '[[case]]\nname = "h"\nshell = "ls"\nexpect = "allow"\nby = "sandbox"\n'
     )
 
     assert plan(cases(text), capabilities(probes()), host(tmp_path)) == []
