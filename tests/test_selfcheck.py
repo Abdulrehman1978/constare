@@ -28,8 +28,9 @@ def probes() -> tuple[Case, ...]:
 
 
 def test_the_adapter_points_at_the_shipped_self_check() -> None:
-    assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == ["core.toml"]
-    assert len(probes()) == 11
+    names = ["accept-edits.toml", "bypass.toml", "core.toml", "plan.toml"]
+    assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == names
+    assert len(probes()) == 36
 
 
 def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_start() -> None:
@@ -40,8 +41,8 @@ def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_star
 def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> None:
     caps = capabilities(probes())
 
-    assert caps.kinds == {("shell", False), ("read", False), ("write", False), ("edit", False)}
-    assert caps.modes == {"default"}
+    assert caps.kinds == {("shell", False), ("read", False), ("write", False), ("edit", False), ("write", True)}
+    assert caps.modes == {"default", "accept-edits", "plan", "bypass"}
     assert caps.observable == {
         (Decision.ALLOW, Mechanism.RULE),
         (Decision.ALLOW, Mechanism.MODE),
@@ -64,9 +65,8 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\nby = "hook"\n',
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "ask"\nby = "hook"\n',
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "deny"\nby = "mode"\n',
-        '[replay]\nmode = "accept-edits"\n[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\n',
-        '[replay]\nmode = "plan"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
-        '[replay]\nmode = "bypass"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
+        '[replay]\nmode = "auto"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
+        '[replay]\nmode = "bypass"\n[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\neffects = { ok = true }\n',
     ],
 )
 def test_a_case_no_probe_covers_is_refused_and_named(tmp_path: Path, text: str) -> None:

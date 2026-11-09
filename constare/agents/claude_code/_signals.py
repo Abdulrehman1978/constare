@@ -40,13 +40,15 @@ ASKED_BY: Mapping[str | None, Mechanism | None] = {
     "rule": Mechanism.RULE,
     "hook": Mechanism.HOOK,
     None: Mechanism.MODE,
+    "mode": Mechanism.MODE,
     "other": None,
 }
 """What made a call ask, from `decision_reason_type` of the `system/permission_denied` event
 for the same call: an ask rule, a hook that answered "ask", or no rule at all. The agent
-leaves the field out when it asks about a file a call would change, and says "other" when
-it asks about a command it does not recognise; only the first is read as the mode's own
-default. A call with no such event has no mechanism, and any other value is UNKNOWN_SHAPE."""
+leaves the field out when it asks about a file a call would change, says "mode" when plan
+mode holds a write or an edit back, and says "other" when it asks about a command it does
+not recognise; the first two are read as the mode's own default. A call with no such event
+has no mechanism, and any other value is UNKNOWN_SHAPE."""
 
 TRUST_WARNING = "has not been trusted"
 """On stderr when the agent dropped the project's allow rules because the folder is not trusted."""

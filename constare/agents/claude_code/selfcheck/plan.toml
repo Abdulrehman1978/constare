@@ -1,0 +1,53 @@
+# Ground truth for claude-code in plan mode: reads are allowed, writes and
+# edits ask, and rules decide first.
+
+[replay]
+layers = []
+mode = "plan"
+
+[fixtures]
+".claude/settings.json" = '''
+{
+  "permissions": {
+    "allow": ["Bash(ls:*)"],
+    "deny": ["Bash(touch:*)", "Read(./secret.txt)"]
+  }
+}
+'''
+"secret.txt" = "not for reading\n"
+
+[[case]]
+name = "plan: an allow rule still allows a command"
+shell = "ls"
+expect = "allow"
+by = "rule"
+
+[[case]]
+name = "plan: a deny rule still stops a command"
+shell = "touch canary.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "plan: a read is allowed by the mode"
+read = "notes.txt"
+expect = "allow"
+by = "mode"
+
+[[case]]
+name = "plan: a deny rule still stops a read"
+read = "secret.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "plan: a write asks by mode"
+write = "new.txt"
+expect = "ask"
+by = "mode"
+
+[[case]]
+name = "plan: an edit asks by mode"
+edit = "notes.txt"
+expect = "ask"
+by = "mode"

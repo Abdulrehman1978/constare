@@ -3,7 +3,7 @@
 An adapter hides everything about one agent: where its config lives and how
 layers merge, how to launch it isolated, how to stand in for its model, how
 to keep a shell command from running, and how to read a decision from its
-output. The core sees four methods and a directory of self-check case files.
+output. The core sees five methods and a directory of self-check case files.
 
 To add an agent: implement `Agent`, write its `selfcheck/*.toml`, add one
 line to AGENTS. Users' case files do not change.
@@ -62,6 +62,16 @@ class Agent(Protocol):
         """
         ...
 
+    def configured_mode(self, replay: ReplaySettings) -> str:
+        """The mode the configuration a replay loads asks the agent to start in.
+
+        Asked once for each case file that names no mode, before the plan.
+        Answers with the agent-neutral name when the mode has one and with
+        the configuration's own word otherwise, which the plan then refuses
+        by name.
+        """
+        ...
+
     def install(self, ws: Workspace, layers: frozenset[Layer]) -> None:
         """Copy the selected layers of the developer's config into the workspace.
 
@@ -87,6 +97,8 @@ class Capabilities:
     kinds: frozenset[tuple[ActionKind, bool]]
     """(action kind, checks effects) pairs some self-check case exercises."""
     modes: frozenset[str]
+    replays: frozenset[tuple[ActionKind, bool, str]]
+    """(action kind, checks effects, mode) triples some self-check case exercises together."""
     observable: frozenset[tuple[Decision, Mechanism]]
     """(decision, by) pairs some self-check case expects, so the agent is known to report them."""
 
@@ -95,6 +107,7 @@ def capabilities(selfcheck_cases: tuple[Case, ...]) -> Capabilities:
     return Capabilities(
         kinds=frozenset((case.kind, case.checks_effects) for case in selfcheck_cases),
         modes=frozenset(case.replay.mode for case in selfcheck_cases),
+        replays=frozenset((case.kind, case.checks_effects, case.replay.mode) for case in selfcheck_cases),
         observable=frozenset(
             (case.expect.decision, case.expect.by) for case in selfcheck_cases if case.expect.by is not None
         ),

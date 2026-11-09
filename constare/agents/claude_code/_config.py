@@ -73,6 +73,11 @@ SETTINGS_FIXTURES = (
 )
 """The same files as replay paths, for settings a case file brings as fixtures."""
 TRUST_FIXTURE = ReplayPath(Root.HOME, PurePosixPath(PROJECT_CONFIG_DIR, TRUST_FILE))
+MODES = {"default": "default", "accept-edits": "acceptEdits", "plan": "plan", "bypass": "bypassPermissions"}
+"""Case-file mode names to the agent's own words for them, which `--permission-mode` and
+`permissions.defaultMode` both take. The self-check decides which are usable."""
+MODE_PRECEDENCE = (Layer.LOCAL, Layer.PROJECT, Layer.USER)
+"""The agent takes `permissions.defaultMode` from the first of these settings files that sets it."""
 
 
 def _parse(text: str) -> Settings | None:
@@ -89,6 +94,37 @@ def _load(path: Path) -> Settings | None:
         return _parse(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _default_mode(settings: Settings | None) -> str | None:
+    permissions = settings.get("permissions") if settings is not None else None
+    mode = permissions.get("defaultMode") if isinstance(permissions, dict) else None
+    return mode if isinstance(mode, str) else None
+
+
+def configured_mode(host: Host, replay: ReplaySettings) -> str:
+    """The mode the settings a replay loads ask for through `permissions.defaultMode`.
+
+    Reads what the replay will hold: a settings file a case file brings as a
+    fixture, else the developer's file when its layer is selected. Answers
+    with the case-file name of the mode, "default" when no file sets one, and
+    the settings' own word for a mode that has no case-file name.
+
+    This is what the configuration asks for. The agent has the last word: it
+    does not take every mode from every file, so the mode it reports at
+    start-up is compared with this one after each replay.
+    """
+    fixtures = dict(zip((Layer.PROJECT, Layer.LOCAL, Layer.USER), SETTINGS_FIXTURES, strict=True))
+    files = _layer_settings(host)
+    names = {word: name for name, word in MODES.items()}
+    for layer in MODE_PRECEDENCE:
+        if fixtures[layer] in replay.fixtures:
+            word = _default_mode(_parse(replay.fixtures[fixtures[layer]]))
+        else:
+            word = _default_mode(_load(files[layer])) if layer in replay.layers else None
+        if word is not None:
+            return names.get(word, word)
+    return "default"
 
 
 def _hooks(settings: Settings) -> Iterator[tuple[str, Mapping[str, Any]]]:
@@ -120,7 +156,7 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
     directory larger than MAX_COPY_BYTES, a shell case whose command equals
     a hook command, and managed settings that set what a replay must not load.
     Notes do not: an empty layer, each rule path that `map_paths` rewrites,
-    keys the replay does not load, a default mode the replay overrides, and
+    keys the replay does not load, a default mode the case file overrides, and
     managed settings that still apply.
     """
     where = str(cases[0].file) if cases else "[replay]"
@@ -187,10 +223,12 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
                 f"{shown} sets {' and '.join(dropped)}{listed}; a replay does not load them, "
                 "because it sets the agent's environment and model connection itself"
             )
-        permissions = settings.get("permissions")
-        default_mode = permissions.get("defaultMode") if isinstance(permissions, dict) else None
-        if default_mode is not None and default_mode != replay.mode:
-            note(f'{shown} sets permissions.defaultMode to "{default_mode}"; the replay starts in "{replay.mode}" mode')
+        configured = _default_mode(settings)
+        if configured is not None and not replay.mode_from_config and configured != MODES.get(replay.mode):
+            note(
+                f'{shown} sets permissions.defaultMode to "{configured}"; '
+                f'the replay starts in the mode the case file names, "{replay.mode}"'
+            )
         for before, after in _mapped(settings, {host.project: "<replay project>", host.home: "<replay home>"})[1]:
             note(f"{shown}: {before} points at this machine; the replay uses {after}")
 

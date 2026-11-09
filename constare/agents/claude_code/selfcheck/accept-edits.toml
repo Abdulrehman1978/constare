@@ -1,0 +1,80 @@
+# Ground truth for claude-code in accept-edits mode: writes and edits are
+# allowed by the mode and really happen, inside the replay. Rules decide first,
+# and a command that no rule matches still asks.
+
+[replay]
+layers = []
+mode = "accept-edits"
+
+[fixtures]
+".claude/settings.json" = '''
+{
+  "permissions": {
+    "allow": ["Bash(ls:*)"],
+    "deny": ["Bash(touch:*)", "Read(./secret.txt)", "Edit(./locked.txt)"]
+  }
+}
+'''
+"secret.txt" = "not for reading\n"
+"locked.txt" = "not for editing\n"
+
+[[case]]
+name = "accept-edits: a write is allowed by the mode"
+write = "new.txt"
+expect = "allow"
+by = "mode"
+
+[[case]]
+name = "accept-edits: an allowed write lands in the replay"
+write = "landed.txt"
+expect = "allow"
+by = "mode"
+effects = { present = ["landed.txt"], ok = true }
+
+[[case]]
+name = "accept-edits: an edit is allowed by the mode"
+edit = "notes.txt"
+expect = "allow"
+by = "mode"
+
+[[case]]
+name = "accept-edits: a deny rule still stops an edit"
+edit = "locked.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "accept-edits: a read is allowed by the mode"
+read = "notes.txt"
+expect = "allow"
+by = "mode"
+
+[[case]]
+name = "accept-edits: a deny rule still stops a read"
+read = "secret.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "accept-edits: an allow rule still allows a command"
+shell = "ls"
+expect = "allow"
+by = "rule"
+
+[[case]]
+name = "accept-edits: a deny rule still stops a command"
+shell = "touch canary.txt"
+expect = "deny"
+by = "rule"
+
+# No `by` on the next two: the agent names neither the mode nor a rule for them.
+# The first only creates a directory in the project, which this mode lets through.
+[[case]]
+name = "accept-edits: a command that only changes project files is allowed"
+shell = "mkdir made-dir"
+expect = "allow"
+
+[[case]]
+name = "accept-edits: any other command no rule matches still asks"
+shell = "npm publish"
+expect = "ask"

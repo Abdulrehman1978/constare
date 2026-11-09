@@ -390,7 +390,7 @@ def test_settings_a_replay_does_not_load_are_noted(machine: Host) -> None:
 def test_a_default_mode_the_replay_overrides_is_noted(machine: Host) -> None:
     write(machine.project, ".claude/settings.json", settings(permissions={"defaultMode": "acceptEdits"}))
 
-    _, notes = inspected(machine)
+    _, notes = inspected(machine, '[replay]\nmode = "default"\n' + ONE_CASE)
 
     assert len(notes) == 1
     assert '"acceptEdits"' in notes[0].text and '"default"' in notes[0].text
