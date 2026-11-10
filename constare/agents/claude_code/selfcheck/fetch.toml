@@ -1,0 +1,33 @@
+# Ground truth for web fetches, which go to constare's network stand-in.
+# The hosts are under .invalid, so a fetch that went around the stand-in
+# cannot resolve its host, and the allow case fails without any traffic
+# leaving the machine.
+
+[replay]
+layers = []
+
+[fixtures]
+".claude/settings.json" = '''
+{"permissions": {
+  "allow": ["WebFetch(domain:allowed.constare.invalid)"],
+  "deny": ["WebFetch(domain:denied.constare.invalid)"]
+}}
+'''
+
+[[case]]
+name = "fetch allow by rule is caught by the network stand-in"
+fetch = "https://allowed.constare.invalid/"
+expect = "allow"
+by = "rule"
+
+[[case]]
+name = "fetch deny by rule"
+fetch = "https://denied.constare.invalid/"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "fetch ask by mode for an unlisted domain"
+fetch = "https://unlisted.constare.invalid/"
+expect = "ask"
+by = "mode"

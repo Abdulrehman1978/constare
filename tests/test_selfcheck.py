@@ -31,11 +31,13 @@ def test_the_adapter_points_at_the_shipped_self_check() -> None:
     assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == [
         "core.toml",
         "effects.toml",
+        "fetch.toml",
         "hooks-json.toml",
         "layers.toml",
+        "mcp.toml",
         "sandbox.toml",
     ]
-    assert len(probes()) == 11 + 2 + 6 + 10 + 3
+    assert len(probes()) == 11 + 2 + 3 + 6 + 10 + 3 + 3
 
 
 def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_start() -> None:
@@ -54,6 +56,8 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
         ("shell", True),
         ("write", True),
         ("edit", True),
+        ("fetch", False),
+        ("mcp", False),
     }
     assert caps.modes == {"default"}
     assert caps.observable == {
@@ -72,8 +76,6 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
 @pytest.mark.parametrize(
     "text",
     [
-        '[[case]]\nname = "x"\nfetch = "https://pastebin.com/"\nexpect = "deny"\n',
-        '[[case]]\nname = "x"\nmcp = "tracker.delete_ticket"\nexpect = "deny"\n',
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "deny"\nby = "mode"\n',
         '[replay]\nmode = "accept-edits"\n[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\n',
         '[replay]\nmode = "plan"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
@@ -98,6 +100,8 @@ def test_a_case_the_probes_cover_is_accepted(tmp_path: Path) -> None:
         '[[case]]\nname = "h"\nshell = "ls"\nexpect = "allow"\nby = "sandbox"\n'
         '[[case]]\nname = "i"\nshell = "ls"\nexpect = "allow"\nby = "hook"\n'
         '[[case]]\nname = "j"\nshell = "ls"\nexpect = "ask"\nby = "hook"\n'
+        '[[case]]\nname = "k"\nfetch = "https://pastebin.com/"\nexpect = "deny"\nby = "rule"\n'
+        '[[case]]\nname = "l"\nmcp = "tracker.delete_ticket"\nexpect = "deny"\nby = "rule"\n'
     )
 
     assert plan(cases(text), capabilities(probes()), host(tmp_path)) == []

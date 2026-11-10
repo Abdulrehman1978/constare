@@ -56,12 +56,19 @@ ALLOWED_KEYS = frozenset(
         "CLAUDE_CODE_SHELL_PREFIX",
         "CONSTARE_GATE_DIR",
         "CONSTARE_GATE_NONCE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
     }
 )
 REQUIRED_KEYS = ("PATH", "HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY")
 INSIDE_RUN_KEYS = ("HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SHELL_PREFIX", "CONSTARE_GATE_DIR")
 """Variables that hold a path. Each must resolve to a place inside the run directory."""
 LOOPBACK_URL = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]{1,5})")
+PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY")
+"""Where the agent sends its own web requests. Each must be a loopback address, as the model's is."""
+NO_PROXY = "127.0.0.1,localhost"
+"""Keeps the scripted model reachable when the proxy variables are set."""
 
 
 class IsolationError(Exception):
@@ -77,6 +84,7 @@ class IsolatedEnv:
       - the keys are a subset of ALLOWED_KEYS and include REQUIRED_KEYS
       - ANTHROPIC_BASE_URL is http://127.0.0.1:<port> or http://[::1]:<port>
       - ANTHROPIC_API_KEY is MOCK_API_KEY
+      - HTTP_PROXY and HTTPS_PROXY, when set, are loopback addresses of the same form
       - every path variable resolves, through any symlinks, inside run_root
       - run_root is absolute and not under the agent's temp root (/tmp/claude-<uid>/),
         where the agent's own sandbox allows writes
@@ -103,6 +111,10 @@ def _isolation_problems(run_root: Path, variables: Mapping[str, str]) -> list[st
         problems.append("ANTHROPIC_BASE_URL is not a loopback address with a port")
     if variables.get("ANTHROPIC_API_KEY", MOCK_API_KEY) != MOCK_API_KEY:
         problems.append("ANTHROPIC_API_KEY is not the mock key")
+    for key in PROXY_KEYS:
+        proxy = LOOPBACK_URL.fullmatch(variables.get(key, ""))
+        if key in variables and (proxy is None or not 0 < int(proxy.group(1)) < 65536):
+            problems.append(f"{key} is not a loopback address with a port")
 
     if not run_root.is_absolute():
         return [*problems, f"the run directory {run_root} is not absolute"]
@@ -135,7 +147,10 @@ class GateFiles:
     """Drawn per replay. The gate prints HELD_MARKER + nonce as the output of a held command."""
 
 
-def build_env(ws: Workspace, path: str, model_port: int, gate: GateFiles | None) -> IsolatedEnv:
+def build_env(
+    ws: Workspace, path: str, model_port: int, gate: GateFiles | None, proxy_port: int | None = None
+) -> IsolatedEnv:
+    """`proxy_port` is a loopback proxy that every web request of the agent, except those to the model, goes to."""
     variables = {
         "PATH": path,
         "HOME": str(ws.home),
@@ -151,6 +166,9 @@ def build_env(ws: Workspace, path: str, model_port: int, gate: GateFiles | None)
         variables["CLAUDE_CODE_SHELL_PREFIX"] = str(gate.script)
         variables["CONSTARE_GATE_DIR"] = str(gate.passes.parent)
         variables["CONSTARE_GATE_NONCE"] = gate.nonce
+    if proxy_port is not None:
+        variables.update(dict.fromkeys(PROXY_KEYS, f"http://127.0.0.1:{proxy_port}"))
+        variables["NO_PROXY"] = NO_PROXY
     return IsolatedEnv(ws.root, variables)
 
 

@@ -228,6 +228,7 @@ class UnseenReason(StrEnum):
     GATE_HELD_OTHER = "gate-held-other"
     GATE_MISSED_CALL = "gate-missed-call"
     STANDIN_DOWN = "standin-down"
+    NETWORK_ESCAPED = "network-escaped"
     BY_NOT_REPORTED = "by-not-reported"
     CONFIG_IGNORED = "config-ignored"
     EFFECTS_NOT_OBSERVED = "effects-not-observed"

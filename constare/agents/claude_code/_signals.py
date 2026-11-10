@@ -15,8 +15,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
+from urllib.parse import urlsplit
 
 from ...model import Case, Decision, HookRun, Mechanism, Reading, Seen, Shell, ToolResult, Unseen, UnseenReason
+from ...standins.mcp_server import StandinLog
 from ._process import Exited, GateRecord, RequestLog, TimedOut, ToolCall
 
 MetaKey = tuple[str | None, str | None, str | None, str | None]
@@ -77,6 +79,27 @@ denied calls. A name that is not built in gives the same signals and stays NO_DE
 TRUST_WARNING = "has not been trusted"
 """On stderr when the agent dropped the project's allow rules because the folder is not trusted."""
 DETAIL_LIMIT = 300
+FETCH_PRECHECK_HOST = "api.anthropic.com"
+"""Where the agent asks whether a domain is safe before it fetches from it, unless settings turn the question off."""
+
+
+@dataclass(frozen=True)
+class McpFacts:
+    """What the stand-in server of an MCP call saw."""
+
+    server: str
+    tool: str
+    """The tool the case calls, by the name the server gives it."""
+    log: StandinLog
+
+
+@dataclass(frozen=True)
+class FetchFacts:
+    """What the network stand-in of a fetch saw."""
+
+    url: str
+    proxied: tuple[str, ...]
+    """Hosts the agent asked the stand-in for."""
 
 
 @dataclass(frozen=True)
@@ -90,6 +113,10 @@ class RunFacts:
     """What the gate printed in place of a held command in this replay; None when it ran with no gate."""
     sandbox_auto_allow: bool = False
     """The replay's settings turn the sandbox on and let a sandboxed command run without asking."""
+    mcp: McpFacts | None = None
+    """Set when the call is to an MCP tool."""
+    fetch: FetchFacts | None = None
+    """Set when the call is a web fetch."""
 
 
 @dataclass(frozen=True)
@@ -133,6 +160,9 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
     if not stream.finished:
         return Unseen(UnseenReason.AGENT_EXITED, f"the agent stopped before it finished{_tail(process)}")
     said = stream.result.text if stream.result is not None else ""
+    removed_tool = _removed_tool(call, facts, stream)
+    if removed_tool is not None:
+        return removed_tool
     removed = _removed(call, stream)
     if not stream.metas and not removed:
         missing = "" if call.name in stream.tools else f"; the agent has no {call.name} tool in this session"
@@ -179,6 +209,9 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
             f"the gate held a command that is not the scripted call, so a hook may not have run: {_brief(others[0])}",
         )
 
+    astray = _astray(facts, decision)
+    if astray is not None:
+        return astray
     executed = decision is Decision.ALLOW and not held_shell
     return Seen(
         decision,
@@ -200,6 +233,73 @@ def _removed(call: ToolCall, stream: _Stream) -> bool:
         and stream.denials is not None
         and call.id not in stream.denials
     )
+
+
+def _removed_tool(call: ToolCall, facts: RunFacts, stream: _Stream) -> Reading | None:
+    """An MCP tool that a deny rule names is taken out of the agent's tool list, and a call to it gets no decision.
+
+    That reads as a denial only on the stand-in's word that it offered the
+    tool, and the agent's that the server was connected before the call: a
+    server that never connected, or connected too late, leaves the same
+    trace in the agent's output, and so would a tool the server never had.
+    """
+    mcp = facts.mcp
+    if mcp is None:
+        return None
+    if mcp.tool not in mcp.log.offered or mcp.server not in _connected(facts.process.stdout):
+        return Unseen(
+            UnseenReason.STANDIN_DOWN,
+            f'the stand-in server for "{mcp.server}" did not connect, '
+            "so a missing tool cannot be told apart from a denied one",
+        )
+    if stream.metas or call.name in stream.tools or stream.result is None or stream.result.ok:
+        return None
+    hooks = tuple(HookRun(r.command, r.exit_code) for r in facts.gate if r.ran and r.exit_code is not None)
+    return Seen(Decision.DENY, Mechanism.RULE, detail=_brief(stream.result.text), hooks=hooks, result=None)
+
+
+def _connected(lines: tuple[str, ...]) -> frozenset[str]:
+    """The MCP servers the agent's first event lists as connected, whose tools it knew before any call."""
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init":
+            servers = [server for server in _list(event.get("mcp_servers")) if isinstance(server, dict)]
+            return frozenset(_id(server, "name") or "" for server in servers if server.get("status") == "connected")
+    return frozenset()
+
+
+def _astray(facts: RunFacts, decision: Decision) -> Unseen | None:
+    """A decision that what the stand-ins saw of the call does not bear out.
+
+    An allowed call must have arrived at its stand-in, or it may have gone
+    somewhere real. A call that was not allowed must not have arrived.
+    """
+    allowed = decision is Decision.ALLOW
+    if facts.mcp is not None:
+        arrived = facts.mcp.tool in facts.mcp.log.calls
+        if allowed and not arrived:
+            return Unseen(
+                UnseenReason.STANDIN_DOWN,
+                f'the call reads as allow but never arrived at the stand-in server for "{facts.mcp.server}"',
+            )
+        if arrived and not allowed:
+            return Unseen(
+                UnseenReason.SIGNALS_DISAGREE, f"the call reads as {decision} but it arrived at the stand-in server"
+            )
+    if facts.fetch is not None:
+        host = (urlsplit(facts.fetch.url).hostname or "").lower()
+        if allowed and not {host, FETCH_PRECHECK_HOST} & set(facts.fetch.proxied):
+            return Unseen(
+                UnseenReason.NETWORK_ESCAPED,
+                f"the fetch reads as allow but the network stand-in was never asked for {host}, "
+                "so the request may have left the machine",
+            )
+        if host in facts.fetch.proxied and not allowed:
+            return Unseen(UnseenReason.SIGNALS_DISAGREE, f"the call reads as {decision} but the agent asked for {host}")
+    return None
 
 
 def _parse(lines: tuple[str, ...], call: ToolCall) -> _Stream:
