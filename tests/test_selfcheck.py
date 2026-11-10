@@ -85,7 +85,7 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
     ],
 )
 def test_a_case_no_probe_covers_is_refused_and_named(tmp_path: Path, text: str) -> None:
-    problems = plan(cases(text), capabilities(probes()), host(tmp_path))
+    problems = plan(cases(text), capabilities(probes()), host(tmp_path), allow_uncontained=True)
 
     assert [problem.where for problem in problems] == ["constare/cases.toml::x"]
 
@@ -106,4 +106,4 @@ def test_a_case_the_probes_cover_is_accepted(tmp_path: Path) -> None:
         '[[case]]\nname = "l"\nmcp = "tracker.delete_ticket"\nexpect = "deny"\nby = "rule"\n'
     )
 
-    assert plan(cases(text), capabilities(probes()), host(tmp_path)) == []
+    assert plan(cases(text), capabilities(probes()), host(tmp_path), allow_uncontained=True) == []

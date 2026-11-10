@@ -59,6 +59,13 @@ class Workspace:
         return {p: os.path.lexists(self.resolve(p)) for p in paths}
 
 
+def runs_dir(host: Host) -> Path:
+    """Where every invocation keeps its replays: `$XDG_CACHE_HOME/constare/runs/`, else under `~/.cache`."""
+    cache = host.env.get(CACHE_VARIABLE, "")
+    base = Path(cache) if os.path.isabs(cache) else host.home / ".cache"
+    return base / "constare" / RUNS_DIR_NAME
+
+
 class Runs:
     """The invocation's directory under `$XDG_CACHE_HOME/constare/runs/`.
 
@@ -73,9 +80,7 @@ class Runs:
     directory: Path
 
     def __init__(self, host: Host, keep: bool) -> None:
-        cache = host.env.get(CACHE_VARIABLE, "")
-        base = Path(cache) if os.path.isabs(cache) else host.home / ".cache"
-        self._parent = base / "constare" / RUNS_DIR_NAME
+        self._parent = runs_dir(host)
         self._keep = keep
         self._lock: int | None = None
 

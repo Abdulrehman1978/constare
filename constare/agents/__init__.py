@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib.resources.abc import Traversable
+from pathlib import Path
 from typing import ClassVar, Protocol
 
 from ..model import (
@@ -47,6 +48,15 @@ class Agent(Protocol):
     and (decision, by) pairs it may be asked about are derived from these
     files by `capabilities`. A claim with no self-check case does not exist.
     """
+
+    def host_files(self) -> tuple[Path, ...]:
+        """What a replay reads from this machine outside the project and the includes.
+
+        The binary as PATH names it, and the files of the user layer. The
+        namespace shows these and nothing else of the developer's home, so
+        whatever sits next to them stays hidden.
+        """
+        ...
 
     def probe(self, ws: Workspace) -> AgentInfo | Problem:
         """Find the binary and read its version through the same isolated launcher a replay uses."""

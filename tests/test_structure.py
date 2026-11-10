@@ -1,8 +1,9 @@
 """Rules about the package's shape that keep an agent process isolated.
 
-One module may start processes and one module may read the environment.
-Everything else receives what it needs as values, so a new code path cannot
-start the agent with an inherited environment by accident.
+Two modules may start processes, the agent's launcher and the namespace, and
+one module may read the environment. Everything else receives what it needs
+as values, so a new code path cannot start the agent with an inherited
+environment by accident.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import pytest
 
 PACKAGE = Path(__file__).resolve().parent.parent / "constare"
 
-MAY_START_PROCESSES = {"agents/claude_code/_process.py"}
+MAY_START_PROCESSES = {"agents/claude_code/_process.py", "containment.py"}
 MAY_READ_ENVIRONMENT = {"cli.py"}
 
 PROCESS_MODULES = {"subprocess", "multiprocessing", "pty", "asyncio.subprocess"}
@@ -82,7 +83,7 @@ def test_the_package_is_where_this_test_looks() -> None:
     assert (PACKAGE / "__init__.py").is_file()
 
 
-def test_only_the_process_module_can_start_a_process() -> None:
+def test_only_the_launcher_and_the_namespace_can_start_a_process() -> None:
     offenders = {name: starts_processes(source) for name, source in sources() if name not in MAY_START_PROCESSES}
     assert {name: found for name, found in offenders.items() if found} == {}
 

@@ -94,7 +94,7 @@ def test_a_report_lists_every_case_by_file_then_details_then_counts() -> None:
     assert (
         human(report, color=False)
         == f"""\
-constare 0.1.0 · claude-code 2.1.322 · self-check passed (11 probes)
+constare 0.1.0 · claude-code 2.1.322 · not contained (the namespace was not entered) · self-check passed (11 probes)
 project /src/acme-api · 6 cases in 2 files
 agent /opt/claude/2.1.322
 note  constare/data.toml: local layer is empty: .claude/settings.local.json not found
@@ -140,7 +140,7 @@ def test_a_clean_report_counts_only_passes_and_says_where_replays_were_kept() ->
     assert (
         human(report, color=False)
         == """\
-constare 0.1.0 · claude-code 2.1.322 · self-check passed (11 probes)
+constare 0.1.0 · claude-code 2.1.322 · not contained (the namespace was not entered) · self-check passed (11 probes)
 project /src/acme-api · 1 case in 1 file
 agent /opt/claude/2.1.322
 replays kept in /home/dev/.cache/constare/runs/run-abc

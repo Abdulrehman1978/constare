@@ -5,8 +5,8 @@ built here from nothing, validated on construction, and the only thing
 `launch` accepts. Nothing from constare's own environment reaches the agent
 except PATH.
 
-This module is the only one that may import `subprocess`, and `constare.cli`
-is the only one that may read `os.environ`. A structure test in the test
+Only this module and `constare.containment` may import `subprocess`, and
+`constare.cli` is the only one that may read `os.environ`. A structure test in the test
 suite fails the build otherwise.
 """
 

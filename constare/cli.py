@@ -1,4 +1,4 @@
-"""`constare [TARGET ...] [--project DIR] [--agent NAME] [--format human|json] [-j N] [--keep]`
+"""`constare [TARGET ...] [--project DIR] [--agent NAME] [--format human|json] [-j N] [--keep] [--uncontained]`
 
 The process boundary: argv and the environment are read here and nowhere else.
 """
@@ -12,7 +12,7 @@ import traceback
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import replay, report
+from . import containment, replay, report
 from .agents import AGENTS
 from .casefile import CASES_DIR, parse_target
 from .model import ExitCode, Host
@@ -21,6 +21,10 @@ from .version import __version__
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse arguments, build Host, call replay.check, print the report, return the exit code.
+
+    Started from the command line on a machine that can build the namespace,
+    the process moves into it before anything starts and the run happens
+    there. Called with `argv`, it stays in the caller's process.
 
     Usage errors and a `--project` that is not a directory exit 3, like every
     other run that judged nothing, and so does an unexpected error, so a
@@ -42,6 +46,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--format", choices=("human", "json"), default="human", help="output format (default: human)")
     parser.add_argument("-j", "--jobs", metavar="N", type=int, help="cases replayed in parallel")
     parser.add_argument("--keep", action="store_true", help="keep each replay directory and print where they are")
+    parser.add_argument(
+        "--uncontained",
+        action="store_true",
+        help="let cases with effects act on this machine when the namespace is not available",
+    )
     parser.add_argument("--version", action="version", version=f"constare {__version__}")
     try:
         args = parser.parse_args(argv)
@@ -54,7 +63,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         host = host_from_environment(args.project)
         targets = [parse_target(target, Path.cwd()) for target in args.targets]
-        outcome = replay.check(targets, host, agent=args.agent, jobs=args.jobs, keep=args.keep)
+        host, enter = containment.arrange(host, args.agent, sys.argv[1:] if argv is None else None)
+        outcome = replay.check(
+            targets,
+            host,
+            agent=args.agent,
+            jobs=args.jobs,
+            keep=args.keep,
+            allow_uncontained=args.uncontained,
+            enter=enter,
+        )
     except Exception:
         traceback.print_exc()
         print("constare: stopped by an unexpected error; nothing was judged", file=sys.stderr)

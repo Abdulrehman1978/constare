@@ -60,8 +60,10 @@ def _report(report: Report, paint: dict[str, str]) -> list[str]:
     verdicts = report.verdicts
     files = [(str(file), list(group)) for file, group in groupby(verdicts, key=lambda verdict: verdict.case.file)]
     probes = report.selfcheck.probes
+    contained = "contained" if report.contained else f"not contained ({report.contained.reason})"
     lines = [
-        f"constare {report.constare} · {report.agent.id} {report.agent.version} · self-check passed ({probes} probes)",
+        f"constare {report.constare} · {report.agent.id} {report.agent.version} · {contained}"
+        f" · self-check passed ({probes} probes)",
         f"project {report.project} · {_count(len(verdicts), 'case')} in {_count(len(files), 'file')}",
         f"agent {report.agent.binary}",
     ]
