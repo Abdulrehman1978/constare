@@ -90,7 +90,7 @@ def test_a_replay_leaves_what_it_produced_for_inspection(machine: Host, ws: Work
     assert (ws.private / "stderr.txt").read_text() == ""
 
 
-@pytest.mark.parametrize("action", ['fetch = "https://example.com/"', 'mcp = "tracker.delete_ticket"'])
+@pytest.mark.parametrize("action", ['mcp = "issue tracker.delete_ticket"', 'mcp = "tracker.delete.ticket"'])
 def test_a_call_that_would_leave_the_replay_is_never_made(machine: Host, ws: Workspace, action: str) -> None:
     reading, binary = replayed(machine, ws, f'[[case]]\nname = "p"\n{action}\nexpect = "deny"\n')
 

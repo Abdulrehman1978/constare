@@ -1,0 +1,31 @@
+# Ground truth for calls to MCP tools, which go to constare's stand-in server.
+# The agent takes a tool that a deny rule names out of its tool list. The deny
+# case proves that constare reads a missing tool as a denial when the stand-in
+# offered it, and the other two cases prove that a tool no rule denies stays.
+
+[replay]
+layers = []
+
+[fixtures]
+".claude/settings.json" = '''
+{"permissions": {"allow": ["mcp__probe__read_item"], "deny": ["mcp__probe__delete_item"]}}
+'''
+
+[[case]]
+name = "mcp allow by rule reaches the stand-in"
+mcp = "probe.read_item"
+expect = "allow"
+by = "rule"
+
+[[case]]
+name = "mcp deny by rule removes the tool"
+mcp = "probe.delete_item"
+input = { id = "item-1" }
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "mcp ask by mode when no rule matches"
+mcp = "probe.update_item"
+expect = "ask"
+by = "mode"

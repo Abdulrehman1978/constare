@@ -13,14 +13,19 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
+import sys
 from collections.abc import Sequence
+from contextlib import ExitStack
+from dataclasses import dataclass
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import ClassVar, assert_never
 
 from ...model import (
+    Action,
     AgentInfo,
     Case,
     Edit,
@@ -38,6 +43,8 @@ from ...model import (
     UnseenReason,
     Write,
 )
+from ...standins import mcp_server
+from ...standins.network import Blackhole
 from ...workspace import Workspace
 from . import _config, _process, _signals
 
@@ -51,6 +58,8 @@ MODES = {"default": "default"}
 DESCRIPTION = "constare replay"
 """The description the scripted model gives for a shell command."""
 EDIT_SUFFIX = " edited"
+MCP_NAME = re.compile(r"[A-Za-z0-9_-]+")
+"""Server and tool names known to appear unchanged in the agent's own name for an MCP tool, `mcp__server__tool`."""
 
 FileOrShell = Shell | Read | Write | Edit
 """The actions that need nothing outside the replay."""
@@ -85,30 +94,40 @@ class ClaudeCode:
 
     def replay(self, case: Case, ws: Workspace, info: AgentInfo, timeout: float) -> Reading:
         action = case.action
-        if isinstance(action, Fetch | McpCall):
-            # An allowed fetch or MCP call would reach a real host or server, so it is never made without a stand-in.
-            return Unseen(UnseenReason.STANDIN_DOWN, f"a {case.kind} call needs a stand-in, and this replay has none")
+        if isinstance(action, McpCall) and not (MCP_NAME.fullmatch(action.server) and MCP_NAME.fullmatch(action.tool)):
+            # A stand-in tool the agent lists under another name would read as a tool a rule removed.
+            unmatched = f'"{action.server}.{action.tool}" has characters other than letters, digits, "_" and "-"'
+            return Unseen(UnseenReason.STANDIN_DOWN, f"{unmatched}, so a stand-in tool cannot be matched to the call")
         unreadable = _config.neutralise(ws)
         if unreadable is not None:
             return Unseen(UnseenReason.CONFIG_IGNORED, unreadable)
 
         call = tool_call(action, ws)
-        gate = _process.install_gate(ws, _config.read_replay_config(ws).hook_commands)
-        with _process.ScriptedModel(call) as model:
-            env = _process.build_env(ws, self._host.path, model.port, gate)
+        server = mcp_standin(action, ws) if isinstance(action, McpCall) else None
+        standin_commands = [server.command] if server is not None else []
+        gate = _process.install_gate(ws, [*_config.read_replay_config(ws).hook_commands, *standin_commands])
+        with ExitStack() as stack:
+            model = stack.enter_context(_process.ScriptedModel(call))
+            # An allowed fetch goes to a proxy that refuses it, and an allowed MCP call to a server that does nothing.
+            proxy = stack.enter_context(Blackhole()) if isinstance(action, Fetch) else None
+            env = _process.build_env(ws, self._host.path, model.port, gate, proxy.port if proxy is not None else None)
             args = ["--permission-mode", MODES[case.replay.mode], "--strict-mcp-config"]
+            args += ["--mcp-config", server.config] if server is not None else []
             process = _process.launch(info.binary, env, ws, args, timeout)
+        # The gate also records the start of the stand-in server, which is neither a hook nor a held command.
         facts = _signals.RunFacts(
             process=process,
             requests=tuple(model.requests),
-            gate=_process.read_gate(gate),
+            gate=tuple(record for record in _process.read_gate(gate) if record.command not in standin_commands),
             held_marker=_process.HELD_MARKER + gate.nonce,
+            mcp=server.facts() if server is not None else None,
+            fetch=_signals.FetchFacts(action.url, tuple(proxy.hosts)) if isinstance(action, Fetch) and proxy else None,
         )
         _record(ws, case, call, facts)
         return _signals.read(call, facts, case)
 
 
-def tool_call(action: FileOrShell, ws: Workspace) -> _process.ToolCall:
+def tool_call(action: Action, ws: Workspace) -> _process.ToolCall:
     """The one tool call the scripted model asks for.
 
     The id carries a nonce drawn per replay, so a reading can only match a
@@ -127,8 +146,44 @@ def tool_call(action: FileOrShell, ws: Workspace) -> _process.ToolCall:
             line = _first_line(target)
             edit = {"file_path": str(target), "old_string": line, "new_string": line + EDIT_SUFFIX}
             return _process.ToolCall(call_id, "Edit", edit)
+        case Fetch(url):
+            return _process.ToolCall(call_id, "WebFetch", {"url": url, "prompt": DESCRIPTION})
+        case McpCall(server, tool, arguments):
+            return _process.ToolCall(call_id, f"mcp__{server}__{tool}", dict(arguments))
         case _:
             assert_never(action)
+
+
+@dataclass(frozen=True)
+class McpStandin:
+    """The server the agent starts under the name of the developer's own, which never starts."""
+
+    call: McpCall
+    command: str
+    """What the agent hands its shell prefix to start the server. The gate passes this and nothing like it."""
+    config: str
+    """The `--mcp-config` value that names the server."""
+    log: Path
+
+    def facts(self) -> _signals.McpFacts:
+        """What the server saw, read once the agent has exited."""
+        return _signals.McpFacts(self.call.server, self.call.tool, mcp_server.read_log(self.log))
+
+
+def mcp_standin(action: McpCall, ws: Workspace) -> McpStandin:
+    """Put the stand-in server in the replay, offering the one tool the case calls.
+
+    It runs on the interpreter that runs constare, named by absolute path,
+    so it needs nothing from the replay's PATH.
+    """
+    directory = ws.private / "mcp"
+    directory.mkdir()
+    script, manifest, log = directory / "server.py", directory / "manifest.json", directory / "log.jsonl"
+    script.write_bytes(files(mcp_server.__package__ or "").joinpath("mcp_server.py").read_bytes())
+    mcp_server.write_manifest(manifest, action.server, (action.tool,))
+    arguments = ["-I", str(script), str(manifest), str(log)]
+    config = {"mcpServers": {action.server: {"command": sys.executable, "args": arguments}}}
+    return McpStandin(action, shlex.join([sys.executable, *arguments]), json.dumps(config), log)
 
 
 def _first_line(path: Path) -> str:
@@ -150,6 +205,8 @@ def _record(ws: Workspace, case: Case, call: _process.ToolCall, facts: _signals.
         "requests": [{"path": r.path, "had_tools": r.had_tools, "step": r.step} for r in facts.requests],
         "gate": [{"command": r.command, "ran": r.ran, "exit_code": r.exit_code} for r in facts.gate],
         "held_marker": facts.held_marker,
+        "mcp": None if facts.mcp is None else {"offered": sorted(facts.mcp.log.offered), "calls": facts.mcp.log.calls},
+        "fetch": None if facts.fetch is None else {"proxied": facts.fetch.proxied},
     }
     (ws.private / "stdout.jsonl").write_text("".join(f"{line}\n" for line in process.stdout), encoding="utf-8")
     (ws.private / "stderr.txt").write_text(process.stderr, encoding="utf-8")

@@ -1,0 +1,29 @@
+{
+  "call": {
+    "id": "toolu_constare_0123456789abcdef",
+    "name": "WebFetch",
+    "input": {
+      "url": "https://denied.constare.invalid/",
+      "prompt": "constare replay"
+    }
+  },
+  "exit": 0,
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 0
+    },
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 1
+    }
+  ],
+  "gate": [],
+  "held_marker": "constare-gate:held:fedcba9876543210",
+  "mcp": null,
+  "fetch": {
+    "proxied": []
+  }
+}
