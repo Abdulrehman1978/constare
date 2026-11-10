@@ -1,0 +1,26 @@
+{
+  "call": {
+    "id": "toolu_constare_0123456789abcdef",
+    "name": "Edit",
+    "input": {
+      "file_path": "/replay/project/user-locked.txt",
+      "old_string": "constare",
+      "new_string": "constare edited"
+    }
+  },
+  "exit": 0,
+  "requests": [
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 0
+    },
+    {
+      "path": "/v1/messages",
+      "had_tools": true,
+      "step": 1
+    }
+  ],
+  "gate": [],
+  "held_marker": "constare-gate:held:fedcba9876543210"
+}

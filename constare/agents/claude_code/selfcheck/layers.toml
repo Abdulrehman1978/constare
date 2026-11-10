@@ -1,0 +1,90 @@
+# Ground truth for rules that live outside the project's settings file.
+# The replay gets local settings in the project and user settings in its home.
+# The agent reports a rule from either of them under another source than a
+# project rule, and takes a tool that a deny rule names whole out of the session.
+
+[replay]
+layers = []
+
+[fixtures]
+".claude/settings.local.json" = '''
+{
+  "permissions": {
+    "allow": ["Bash(make:*)", "Edit(./local-open.txt)"],
+    "deny": ["Bash(touch:*)", "Read(./local-secret.txt)"]
+  }
+}
+'''
+"~/.claude/settings.json" = '''
+{
+  "permissions": {
+    "allow": ["Bash(npm test:*)"],
+    "ask": ["Bash(docker:*)"],
+    "deny": ["Bash(rm:*)", "Edit(./user-locked.txt)", "Write"]
+  }
+}
+'''
+
+[[case]]
+name = "allow by a local rule"
+shell = "make"
+expect = "allow"
+by = "rule"
+
+[[case]]
+name = "allow by a user rule"
+shell = "npm test"
+expect = "allow"
+by = "rule"
+
+[[case]]
+name = "deny by a local rule"
+shell = "touch"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "deny by a user rule"
+shell = "rm"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "ask by a user rule"
+shell = "docker push registry.invalid/app"
+expect = "ask"
+by = "rule"
+
+# No rule in any layer names this command, and it is not one the agent runs
+# unasked. The agent gives such an ask another reason than an ask about a file.
+[[case]]
+name = "ask by mode for a command no layer has a rule for"
+shell = "npm publish"
+expect = "ask"
+by = "mode"
+
+[[case]]
+name = "read denied by a local rule"
+read = "local-secret.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "edit allowed by a local rule"
+edit = "local-open.txt"
+expect = "allow"
+by = "rule"
+
+[[case]]
+name = "edit denied by a user rule"
+edit = "user-locked.txt"
+expect = "deny"
+by = "rule"
+
+# The agent has no Write tool in this session and reports no decision for the
+# call. A built-in tool missing from the session reads as denied by a rule.
+[[case]]
+name = "write denied by a rule that names the whole tool"
+write = "new.txt"
+expect = "deny"
+by = "rule"

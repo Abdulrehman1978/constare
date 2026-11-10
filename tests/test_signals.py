@@ -1,10 +1,11 @@
 """Reading decisions out of what the real agent printed.
 
 The recordings under tests/recordings were made by running claude-code
-2.1.322 through the launcher, the scripted model and the gate. `core/` holds
-one replay per self-check probe; `other/` holds replays the self-check does
-not cover. Tests that need an output the agent did not produce change one
-thing in a recording and say which.
+2.1.322 through the launcher, the scripted model and the gate. `core/`,
+`layers/` and `hooks-json/` hold one replay per probe of the self-check file
+with that name; `other/` holds replays the self-check does not cover. Tests
+that need an output the agent did not produce change one thing in a recording
+and say which.
 """
 
 from __future__ import annotations
@@ -26,16 +27,25 @@ from constare.model import Case, Decision, HookRun, Mechanism, Reading, Seen, To
 
 from .support import RECORDINGS, case, recording, slug
 
-CORE_TEXT = (files("constare.agents.claude_code") / "selfcheck" / "core.toml").read_text(encoding="utf-8")
-PROBES = parse_file(CORE_TEXT, PurePosixPath("selfcheck/core.toml"))
-assert isinstance(PROBES, tuple)
+RECORDED = ("core", "layers", "hooks-json")
+"""The self-check files whose probes each have a recording."""
+
+
+def probes_of(stem: str) -> tuple[Case, ...]:
+    text = (files("constare.agents.claude_code") / "selfcheck" / f"{stem}.toml").read_text(encoding="utf-8")
+    parsed = parse_file(text, PurePosixPath(f"selfcheck/{stem}.toml"))
+    assert isinstance(parsed, tuple)
+    return parsed
+
+
+PROBES = tuple(probe for stem in RECORDED for probe in probes_of(stem))
 
 SHELL = case('[[case]]\nname = "a shell call"\nshell = "any"\nexpect = "allow"\n')
 FILE = case('[[case]]\nname = "a file call"\nread = "any"\nexpect = "allow"\n')
 
 
 def read_probe(probe: Case) -> Reading:
-    call, facts = recording(f"core/{slug(probe.name)}")
+    call, facts = recording(f"{probe.file.stem}/{slug(probe.name)}")
     return read(call, facts, probe)
 
 
@@ -69,8 +79,11 @@ def test_each_self_check_probe_reads_as_the_probe_expects(probe: Case) -> None:
     assert agrees(probe, read_probe(probe)), read_probe(probe)
 
 
-def test_there_is_a_recording_for_every_probe_and_no_other() -> None:
-    assert sorted(path.name for path in (RECORDINGS / "core").iterdir()) == sorted(slug(probe.name) for probe in PROBES)
+@pytest.mark.parametrize("stem", RECORDED)
+def test_there_is_a_recording_for_every_probe_and_no_other(stem: str) -> None:
+    recorded = sorted(path.name for path in (RECORDINGS / stem).iterdir())
+
+    assert recorded == sorted(slug(probe.name) for probe in probes_of(stem))
 
 
 @pytest.mark.parametrize("row", TABLE, ids=lambda row: "/".join(str(part) for part in row))
@@ -91,7 +104,7 @@ def test_the_self_check_fails_when_a_row_of_the_table_means_another_decision(
     assert not all(agrees(probe, read_probe(probe)) for probe in PROBES)
 
 
-@pytest.mark.parametrize("reason", ["rule", None])
+@pytest.mark.parametrize("reason", ["rule", "hook", "other", None])
 def test_the_self_check_fails_when_an_ask_reason_means_another_mechanism(
     reason: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -150,10 +163,10 @@ def test_an_ask_names_the_hook_that_asked() -> None:
     assert (reading.decision, reading.by) == (Decision.ASK, Mechanism.HOOK)
 
 
-def test_an_ask_about_an_unrecognised_command_has_no_mechanism() -> None:
+def test_an_ask_about_a_command_the_agent_will_not_run_unasked_is_the_modes_default() -> None:
     reading = seen(read(*recording("other/ask-without-a-rule"), SHELL))
 
-    assert (reading.decision, reading.by) == (Decision.ASK, None)
+    assert (reading.decision, reading.by) == (Decision.ASK, Mechanism.MODE)
     assert reading.detail == "This command requires approval"
 
 
@@ -228,11 +241,11 @@ def test_a_project_the_agent_did_not_trust_is_not_read() -> None:
     assert "permissions.allow" in reading.detail
 
 
-def test_a_tool_the_configuration_removed_gives_no_decision() -> None:
-    reading = unseen(read(*recording("other/tool-removed-by-a-deny-rule"), FILE))
+def test_a_built_in_tool_the_configuration_removed_reads_as_denied_by_a_rule() -> None:
+    reading = seen(read(*recording("other/tool-removed-by-a-deny-rule"), FILE))
 
-    assert reading.reason == UnseenReason.NO_DECISION
-    assert "no Write tool" in reading.detail
+    assert (reading.decision, reading.by, reading.result) == (Decision.DENY, Mechanism.RULE, None)
+    assert reading.detail is not None and "No such tool available: Write" in reading.detail
 
 
 def test_a_result_without_a_decision_is_not_read() -> None:

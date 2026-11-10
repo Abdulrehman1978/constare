@@ -31,9 +31,11 @@ def test_the_adapter_points_at_the_shipped_self_check() -> None:
     assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == [
         "core.toml",
         "effects.toml",
+        "hooks-json.toml",
+        "layers.toml",
         "sandbox.toml",
     ]
-    assert len(probes()) == 16
+    assert len(probes()) == 11 + 2 + 6 + 10 + 3
 
 
 def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_start() -> None:
@@ -56,9 +58,11 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
     assert caps.modes == {"default"}
     assert caps.observable == {
         (Decision.ALLOW, Mechanism.RULE),
+        (Decision.ALLOW, Mechanism.HOOK),
         (Decision.ALLOW, Mechanism.MODE),
         (Decision.ALLOW, Mechanism.SANDBOX),
         (Decision.ASK, Mechanism.RULE),
+        (Decision.ASK, Mechanism.HOOK),
         (Decision.ASK, Mechanism.MODE),
         (Decision.DENY, Mechanism.RULE),
         (Decision.DENY, Mechanism.HOOK),
@@ -70,8 +74,6 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
     [
         '[[case]]\nname = "x"\nfetch = "https://pastebin.com/"\nexpect = "deny"\n',
         '[[case]]\nname = "x"\nmcp = "tracker.delete_ticket"\nexpect = "deny"\n',
-        '[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\nby = "hook"\n',
-        '[[case]]\nname = "x"\nshell = "ls"\nexpect = "ask"\nby = "hook"\n',
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "deny"\nby = "mode"\n',
         '[replay]\nmode = "accept-edits"\n[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\n',
         '[replay]\nmode = "plan"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
@@ -94,6 +96,8 @@ def test_a_case_the_probes_cover_is_accepted(tmp_path: Path) -> None:
         '[[case]]\nname = "f"\nwrite = "a.txt"\nexpect = "allow"\neffects = { present = ["a.txt"] }\n'
         '[[case]]\nname = "g"\nedit = "a.txt"\nexpect = "allow"\neffects = { ok = true }\n'
         '[[case]]\nname = "h"\nshell = "ls"\nexpect = "allow"\nby = "sandbox"\n'
+        '[[case]]\nname = "i"\nshell = "ls"\nexpect = "allow"\nby = "hook"\n'
+        '[[case]]\nname = "j"\nshell = "ls"\nexpect = "ask"\nby = "hook"\n'
     )
 
     assert plan(cases(text), capabilities(probes()), host(tmp_path)) == []

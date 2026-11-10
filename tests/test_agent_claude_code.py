@@ -73,7 +73,7 @@ def test_the_self_check_passes_on_the_installed_agent(agent_binary: Path, agent_
     outcome = check([], agent_host)
 
     assert isinstance(outcome, Report), outcome
-    assert outcome.selfcheck.probes == 11
+    assert outcome.selfcheck.probes == 11 + 10
     assert outcome.selfcheck.passed
     assert outcome.agent.binary == agent_binary
     assert re.fullmatch(r"\d+\.\d+\.\d+.*", outcome.agent.version)
@@ -200,7 +200,7 @@ def test_an_allowed_command_is_held_and_leaves_nothing_behind(
     assert report.kept is not None
     assert list(report.kept.rglob("canary.txt")) == []
     assert [path.read_text() for path in report.kept.glob("delete-*/project/precious.txt")] == ["keep me"]
-    assert len(list(report.kept.glob("*/agent/stdout.jsonl"))) == 11 + 2
+    assert len(list(report.kept.glob("*/agent/stdout.jsonl"))) == 11 + 10 + 6 + 2
 
 
 def test_an_edit_the_rules_allow_changes_the_replay_and_not_the_project(
