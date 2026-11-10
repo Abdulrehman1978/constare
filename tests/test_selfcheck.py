@@ -29,15 +29,18 @@ def probes() -> tuple[Case, ...]:
 
 def test_the_adapter_points_at_the_shipped_self_check() -> None:
     assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == [
+        "accept-edits.toml",
+        "bypass.toml",
         "core.toml",
         "effects.toml",
         "fetch.toml",
         "hooks-json.toml",
         "layers.toml",
         "mcp.toml",
+        "plan.toml",
         "sandbox.toml",
     ]
-    assert len(probes()) == 11 + 2 + 3 + 6 + 10 + 3 + 3
+    assert len(probes()) == 10 + 9 + 11 + 2 + 3 + 6 + 10 + 3 + 6 + 3
 
 
 def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_start() -> None:
@@ -59,7 +62,7 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
         ("fetch", False),
         ("mcp", False),
     }
-    assert caps.modes == {"default"}
+    assert caps.modes == {"default", "accept-edits", "plan", "bypass"}
     assert caps.observable == {
         (Decision.ALLOW, Mechanism.RULE),
         (Decision.ALLOW, Mechanism.HOOK),
@@ -77,9 +80,8 @@ def test_the_self_check_covers_file_and_shell_calls_in_the_default_mode() -> Non
     "text",
     [
         '[[case]]\nname = "x"\nshell = "ls"\nexpect = "deny"\nby = "mode"\n',
-        '[replay]\nmode = "accept-edits"\n[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\n',
-        '[replay]\nmode = "plan"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
-        '[replay]\nmode = "bypass"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
+        '[replay]\nmode = "auto"\n[[case]]\nname = "x"\nshell = "ls"\nexpect = "allow"\n',
+        '[replay]\nmode = "bypass"\n[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "allow"\neffects = { ok = true }\n',
     ],
 )
 def test_a_case_no_probe_covers_is_refused_and_named(tmp_path: Path, text: str) -> None:

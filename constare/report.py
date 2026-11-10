@@ -71,7 +71,7 @@ def _report(report: Report, paint: dict[str, str]) -> list[str]:
 
     for file, group in files:
         layers = [layer for layer in Layer if layer in group[0].case.replay.layers]
-        lines += ["", f"{file}  (layers: {', '.join(layers) or 'none'})"]
+        lines += ["", f"{file}  (layers: {', '.join(layers) or 'none'}{_mode(group[0].case)})"]
         lines += [f"  {paint[_mark(verdict)]}  {verdict.case.name}" for verdict in group]
 
     for verdict in verdicts:
@@ -112,6 +112,18 @@ def _not_run(outcome: NotRun, paint: dict[str, str]) -> list[str]:
         "  version whose self-check passes.",
     ]
     return lines
+
+
+def _mode(case: Case) -> str:
+    """The mode a file's replays started in, for its header line.
+
+    Unsaid when nothing chose one: the file names no mode and the
+    configuration it loads asks for none, so the agent started in its default.
+    """
+    replay = case.replay
+    if replay.mode_from_config:
+        return "" if replay.mode == "default" else f" · mode: {replay.mode} from your settings"
+    return f" · mode: {replay.mode}"
 
 
 def _mark(verdict: Verdict) -> str:

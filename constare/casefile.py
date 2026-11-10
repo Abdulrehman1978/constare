@@ -227,7 +227,7 @@ def parse_replay(table: object, file: PurePosixPath) -> ReplaySettings | list[Ca
         else:
             include.append(source)
 
-    return errors or ReplaySettings(frozenset(layers), mode, tuple(include), {})
+    return errors or ReplaySettings(frozenset(layers), mode, tuple(include), {}, mode_from_config="mode" not in table)
 
 
 def _parse_fixtures(table: object, at: Callable[[str], Fail]) -> Mapping[ReplayPath, str]:

@@ -73,6 +73,8 @@ class Scripted:
         self.installed: list[tuple[str, frozenset[Layer]]] = []
         self.problems: list[Problem] = []
         self.notes: list[Note] = []
+        self.mode = "default"
+        """The mode the developer's configuration asks for. A replay that loads no layer has none of it."""
         self.info: AgentInfo | Problem = AgentInfo("scripted", "1.2.3", Path("/opt/scripted"))
         self._lock = threading.Lock()
 
@@ -81,6 +83,9 @@ class Scripted:
 
     def inspect(self, replay: ReplaySettings, using: Sequence[Case]) -> tuple[list[Problem], list[Note]]:
         return list(self.problems), [Note(str(using[0].file), f"{len(using)} cases") for _ in self.notes]
+
+    def configured_mode(self, replay: ReplaySettings) -> str:
+        return self.mode if replay.layers else "default"
 
     def install(self, ws: Workspace, layers: frozenset[Layer]) -> None:
         with self._lock:

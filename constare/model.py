@@ -184,9 +184,13 @@ class ReplaySettings:
 
     layers: frozenset[Layer]
     mode: str
-    """Agent-neutral mode name, such as "default". The plan checks it against the agent's self-check."""
+    """Agent-neutral name of the mode the replay starts in, such as "default" or "accept-edits".
+    The plan checks it against the agent's self-check."""
     include: tuple[SourcePath, ...]
     fixtures: Mapping[ReplayPath, str]
+    mode_from_config: bool = False
+    """True when the case file names no mode. The agent then starts in the mode its own
+    configuration asks for, and `mode` is that mode once the run has asked the adapter."""
 
 
 CaseId = NewType("CaseId", str)

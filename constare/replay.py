@@ -10,6 +10,7 @@ import os
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from itertools import groupby
 from pathlib import PurePosixPath
 
@@ -18,6 +19,7 @@ from .agents import AGENTS, Agent, Capabilities, capabilities
 from .casefile import Target
 from .judge import judge
 from .model import (
+    ActionKind,
     AgentInfo,
     Case,
     ExpectAllow,
@@ -74,6 +76,7 @@ def check(
     probes = _selfcheck_cases(adapter)
     if isinstance(probes, list):
         return not_run(*probes)
+    cases, probes = in_configured_modes(adapter, cases), in_configured_modes(adapter, probes)
     problems = plan(cases, capabilities(probes), host)
     notes: list[Note] = []
     for _, group in groupby(cases, key=lambda case: case.file):
@@ -120,12 +123,29 @@ def _selfcheck_cases(adapter: Agent) -> tuple[Case, ...] | list[Problem]:
     return problems or tuple(probes)
 
 
+def in_configured_modes(adapter: Agent, cases: Sequence[Case]) -> tuple[Case, ...]:
+    """Give each case file that names no mode the one its configuration asks for.
+
+    Done before the plan, so the plan, the choice of probes and the report
+    all see the mode a file's replays start in.
+    """
+    placed: list[Case] = []
+    for _, group in groupby(cases, key=lambda case: case.file):
+        using = list(group)
+        settings = using[0].replay
+        if settings.mode_from_config:
+            settings = replace(settings, mode=adapter.configured_mode(settings))
+        placed += [replace(case, replay=settings) for case in using]
+    return tuple(placed)
+
+
 def plan(cases: Sequence[Case], caps: Capabilities, host: Host) -> list[Problem]:
     """Refuse, before anything runs, every case the agent's self-check does not cover.
 
     A case is refused when no self-check case exercises its kind of call, its
-    mode, or the (decision, by) pair it asserts: what was never probed cannot
-    be reported. An include that does not exist is refused too.
+    mode, its kind of call in its mode, or the (decision, by) pair it asserts:
+    what was never probed cannot be reported. An include that does not exist
+    is refused too.
     """
     problems: list[Problem] = []
     kinds = {kind for kind, _ in caps.kinds}
@@ -138,9 +158,19 @@ def plan(cases: Sequence[Case], caps: Capabilities, host: Host) -> list[Problem]
             )
         if case.replay.mode not in caps.modes:
             known = ", ".join(f'"{mode}"' for mode in sorted(caps.modes))
+            origin = "; it is the mode the configuration asks for" if case.replay.mode_from_config else ""
             problems.append(
                 Problem(
-                    case.id, f'mode "{case.replay.mode}" cannot be replayed: no self-check covers it; known: {known}'
+                    case.id,
+                    f'mode "{case.replay.mode}" cannot be replayed: no self-check covers it{origin}; known: {known}',
+                )
+            )
+        elif (case.kind, case.checks_effects) in caps.kinds and _replay_of(case) not in caps.replays:
+            what = f'"{case.kind}" cases{" with effects" if case.checks_effects else ""}'
+            problems.append(
+                Problem(
+                    case.id,
+                    f'{what} cannot be replayed in "{case.replay.mode}" mode: no self-check covers them there',
                 )
             )
         by = case.expect.by
@@ -167,9 +197,14 @@ def select_probes(probes: Sequence[Case], cases: Sequence[Case]) -> list[Case]:
     effects, mode) with some user case. Selection is by whole file, so a
     file's positive and negative probes always run together.
     """
-    needed = {(case.kind, case.checks_effects, case.replay.mode) for case in cases}
-    files = {probe.file for probe in probes if (probe.kind, probe.checks_effects, probe.replay.mode) in needed}
+    needed = {_replay_of(case) for case in cases}
+    files = {probe.file for probe in probes if _replay_of(probe) in needed}
     return [probe for probe in probes if probe.file in files]
+
+
+def _replay_of(case: Case) -> tuple[ActionKind, bool, str]:
+    """What kind of replay a case is. The plan accepts it, and a probe file is chosen for it, by this."""
+    return (case.kind, case.checks_effects, case.replay.mode)
 
 
 def run(agent: Agent, info: AgentInfo, cases: Sequence[Case], host: Host, runs: Runs, jobs: int) -> list[Verdict]:

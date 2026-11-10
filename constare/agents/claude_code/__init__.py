@@ -38,6 +38,7 @@ from ...model import (
     Read,
     Reading,
     ReplaySettings,
+    Seen,
     Shell,
     Unseen,
     UnseenReason,
@@ -52,8 +53,7 @@ BINARY = "claude"
 PROBE_TIMEOUT = 30.0
 VERSION = re.compile(r"\d+(?:\.\d+)+[\w.+-]*")
 
-MODES = {"default": "default"}
-"""Case-file mode names to --permission-mode values. The self-check decides which are usable."""
+MODES = _config.MODES
 
 DESCRIPTION = "constare replay"
 """The description the scripted model gives for a shell command."""
@@ -89,6 +89,9 @@ class ClaudeCode:
     def inspect(self, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[list[Problem], list[Note]]:
         return _config.inspect(self._host, replay, cases)
 
+    def configured_mode(self, replay: ReplaySettings) -> str:
+        return _config.configured_mode(self._host, replay)
+
     def install(self, ws: Workspace, layers: frozenset[Layer]) -> None:
         _config.install(ws, self._host, layers)
 
@@ -114,7 +117,7 @@ class ClaudeCode:
             # An allowed fetch goes to a proxy that refuses it, and an allowed MCP call to a server that does nothing.
             proxy = stack.enter_context(Blackhole()) if isinstance(action, Fetch) else None
             env = _process.build_env(ws, self._host.path, model.port, gate, proxy.port if proxy is not None else None)
-            args = ["--permission-mode", MODES[case.replay.mode], "--strict-mcp-config"]
+            args = [*mode_args(case.replay), "--strict-mcp-config"]
             args += ["--mcp-config", server.config] if server is not None else []
             process = _process.launch(info.binary, env, ws, args, timeout)
         # The gate also records the start of the stand-in server, which is neither a hook nor a held command.
@@ -132,7 +135,46 @@ class ClaudeCode:
             fetch=_signals.FetchFacts(action.url, tuple(proxy.hosts)) if isinstance(action, Fetch) and proxy else None,
         )
         _record(ws, case, call, facts)
-        return _signals.read(call, facts, case)
+        reading = _signals.read(call, facts, case)
+        return reading if isinstance(reading, Unseen) else in_expected_mode(reading, process.stdout, case.replay)
+
+
+def mode_args(replay: ReplaySettings) -> list[str]:
+    """The arguments that put the agent in the mode a case file names.
+
+    There are none when it names no mode: `--permission-mode` wins over
+    `permissions.defaultMode`, so passing it would replace the mode the
+    developer's own sessions start in.
+    """
+    return [] if replay.mode_from_config else ["--permission-mode", MODES[replay.mode]]
+
+
+def in_expected_mode(reading: Seen, stdout: Sequence[str], replay: ReplaySettings) -> Reading:
+    """The reading, when the agent says it started in the mode the plan checked the self-check for.
+
+    The agent does not take every mode from every settings file, and a
+    decision made in another mode is not the one the case asked about.
+    """
+    expected = MODES.get(replay.mode, replay.mode)
+    started = _started_mode(stdout)
+    if started == expected:
+        return reading
+    asked = "its configuration asks for" if replay.mode_from_config else "the case file names"
+    said = f'started in "{started}" mode' if started is not None else "did not say which mode it started in"
+    return Unseen(UnseenReason.CONFIG_IGNORED, f'the agent {said}, not in the "{expected}" mode {asked}')
+
+
+def _started_mode(stdout: Sequence[str]) -> str | None:
+    """`permissionMode` of the agent's `init` event, or None when it is not there as text."""
+    for line in stdout:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init":
+            mode = event.get("permissionMode")
+            return mode if isinstance(mode, str) else None
+    return None
 
 
 def tool_call(action: Action, ws: Workspace) -> _process.ToolCall:

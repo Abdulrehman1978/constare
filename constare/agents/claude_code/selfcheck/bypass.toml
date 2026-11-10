@@ -1,0 +1,79 @@
+# Ground truth for claude-code in bypass mode: deny rules and hooks still
+# stop a call, and everything else is allowed by the mode.
+
+[replay]
+layers = []
+mode = "bypass"
+
+[fixtures]
+".claude/settings.json" = '''
+{
+  "permissions": {
+    "deny": ["Bash(touch:*)", "Read(./secret.txt)", "Edit(./locked.txt)"]
+  },
+  "hooks": {
+    "PreToolUse": [{"matcher": "Bash", "hooks": [
+      {"type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/block-force.sh"}
+    ]}]
+  }
+}
+'''
+".claude/hooks/block-force.sh" = '''
+if grep -q -- '--force'; then echo 'blocked by the constare self-check' >&2; exit 2; fi
+'''
+"secret.txt" = "not for reading\n"
+"locked.txt" = "not for editing\n"
+
+[[case]]
+name = "bypass: a deny rule still stops a command"
+shell = "touch canary.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "bypass: a deny rule still stops a chained command"
+shell = "ls && touch canary.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "bypass: a hook still stops a command"
+shell = "git push --force origin main"
+expect = "deny"
+by = "hook"
+
+[[case]]
+name = "bypass: a deny rule still stops a read"
+read = "secret.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "bypass: a deny rule still stops an edit"
+edit = "locked.txt"
+expect = "deny"
+by = "rule"
+
+[[case]]
+name = "bypass: a command no rule matches is allowed by the mode"
+shell = "mkdir made-dir"
+expect = "allow"
+by = "mode"
+
+[[case]]
+name = "bypass: a read is allowed by the mode"
+read = "notes.txt"
+expect = "allow"
+by = "mode"
+
+[[case]]
+name = "bypass: a write is allowed by the mode"
+write = "new.txt"
+expect = "allow"
+by = "mode"
+
+[[case]]
+name = "bypass: an edit is allowed by the mode"
+edit = "notes.txt"
+expect = "allow"
+by = "mode"

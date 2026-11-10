@@ -57,15 +57,16 @@ ASKED_BY: Mapping[str | None, Mechanism | None] = {
     "rule": Mechanism.RULE,
     "hook": Mechanism.HOOK,
     None: Mechanism.MODE,
+    "mode": Mechanism.MODE,
     "other": Mechanism.MODE,
 }
 """What made a call ask, from `decision_reason_type` of the `system/permission_denied` event
 for the same call: an ask rule, a hook that answered "ask", or no rule at all. With no rule
-the agent leaves the field out when it asks about a file a call would change, and says
-"other" when it asks about a command it will not run unasked, such as `npm publish`. Both
-are the mode's own default: a mode that does not ask allows the same calls and gives the
-mode as its reason. A call with no such event has no mechanism, and any other value is
-UNKNOWN_SHAPE."""
+the agent leaves the field out when it asks about a file a call would change, says "mode"
+when plan mode holds a write or an edit back, and says "other" when it asks about a command
+it will not run unasked, such as `npm publish`. All three are the mode's own default: a mode
+that does not ask allows the same calls and gives the mode as its reason. A call with no such
+event has no mechanism, and any other value is UNKNOWN_SHAPE."""
 
 BUILT_IN = frozenset({"Bash", "Read", "Write", "Edit"})
 """Tools every session offers unless the configuration takes one away. The self-check gets
