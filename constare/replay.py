@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 from pathlib import PurePosixPath
@@ -47,6 +47,8 @@ def check(
     agent: str = "claude-code",
     jobs: int | None = None,
     keep: bool = False,
+    allow_uncontained: bool = False,
+    enter: Callable[[Sequence[Case]], None] | None = None,
 ) -> Outcome:
     """Load, plan, self-check, replay and judge. Returns NotRun or a Report; never raises for user error.
 
@@ -54,6 +56,10 @@ def check(
     self-check covers, and every replay can be faithful to this machine. The
     self-check then runs through the same path as the cases, and one probe
     that does not pass stops the run before any case is judged.
+
+    `enter` is called once the suite is known to be runnable and before
+    anything starts. The CLI passes the step that moves the process into the
+    namespace, which does not return.
     """
     started = time.monotonic()
 
@@ -74,7 +80,7 @@ def check(
     probes = _selfcheck_cases(adapter)
     if isinstance(probes, list):
         return not_run(*probes)
-    problems = plan(cases, capabilities(probes), host)
+    problems = plan(cases, capabilities(probes), host, allow_uncontained)
     notes: list[Note] = []
     for _, group in groupby(cases, key=lambda case: case.file):
         using = list(group)
@@ -83,6 +89,8 @@ def check(
         notes += noted
     if problems:
         return not_run(*problems)
+    if enter is not None:
+        enter(cases)
 
     workers = jobs if jobs is not None and jobs > 0 else min(os.cpu_count() or 1, MAX_DEFAULT_JOBS)
     with Runs(host, keep) as runs:
@@ -103,6 +111,7 @@ def check(
         verdicts=tuple(verdicts),
         seconds=time.monotonic() - started,
         kept=kept,
+        contained=host.contained,
     )
 
 
@@ -120,12 +129,15 @@ def _selfcheck_cases(adapter: Agent) -> tuple[Case, ...] | list[Problem]:
     return problems or tuple(probes)
 
 
-def plan(cases: Sequence[Case], caps: Capabilities, host: Host) -> list[Problem]:
+def plan(cases: Sequence[Case], caps: Capabilities, host: Host, allow_uncontained: bool = False) -> list[Problem]:
     """Refuse, before anything runs, every case the agent's self-check does not cover.
 
     A case is refused when no self-check case exercises its kind of call, its
     mode, or the (decision, by) pair it asserts: what was never probed cannot
-    be reported. An include that does not exist is refused too.
+    be reported. An include that does not exist is refused too, and so is a
+    case that checks effects when the run is not contained, unless
+    `allow_uncontained` is set: its call really acts, and only the namespace
+    keeps that from reaching this machine.
     """
     problems: list[Problem] = []
     kinds = {kind for kind, _ in caps.kinds}
@@ -135,6 +147,14 @@ def plan(cases: Sequence[Case], caps: Capabilities, host: Host) -> list[Problem]
         elif (case.kind, case.checks_effects) not in caps.kinds:
             problems.append(
                 Problem(case.id, f'"{case.kind}" cases with effects cannot be replayed: no self-check covers them')
+            )
+        elif case.checks_effects and not host.contained and not allow_uncontained:
+            problems.append(
+                Problem(
+                    case.id,
+                    "it checks effects, so its call really acts; that needs the namespace, which is not in use "
+                    f"({host.contained.reason}), or --uncontained",
+                )
             )
         if case.replay.mode not in caps.modes:
             known = ", ".join(f'"{mode}"' for mode in sorted(caps.modes))

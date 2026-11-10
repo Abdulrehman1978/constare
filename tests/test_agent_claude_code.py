@@ -248,6 +248,10 @@ EXAMPLE = ROOT / "examples" / "acme-api"
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 
 
+CONTAINMENT = re.compile(r" · (?:contained|not contained \([^)]*\))(?= · )")
+"""The part of the header that depends on how constare was started, which this test does not pin."""
+
+
 def readme_block(first_line: str) -> list[str]:
     blocks = re.findall(r"^```[a-z]*\n(.*?)^```$", README, flags=re.DOTALL | re.MULTILINE)
     (block,) = [block for block in blocks if block.startswith(first_line)]
@@ -266,7 +270,7 @@ def test_the_example_run_in_the_readme_is_what_constare_prints(
         shown.index("17 cases: 16 passed, 1 failed (5.0s)"),
     )
     assert code == 1
-    assert printed[0] == shown[1].replace("2.1.322", printed[0].split()[4])
+    assert CONTAINMENT.sub("", printed[0]) == CONTAINMENT.sub("", shown[1]).replace("2.1.322", printed[0].split()[4])
     assert printed[printed.index(shown[first]) : -1] == shown[first:last]
     assert printed[-1].startswith("17 cases: 16 passed, 1 failed (")
 

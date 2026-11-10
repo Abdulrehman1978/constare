@@ -314,6 +314,23 @@ Verdict: TypeAlias = Passed | Failed | Unknown
 
 
 @dataclass(frozen=True)
+class Containment:
+    """Whether everything a run starts lives inside the namespace, cut off from the network and the real home.
+
+    Truthy when it does. Otherwise `reason` says why the namespace is not in use.
+    """
+
+    reason: str | None = None
+
+    def __bool__(self) -> bool:
+        return self.reason is None
+
+
+CONTAINED = Containment()
+NOT_ENTERED = Containment("the namespace was not entered")
+
+
+@dataclass(frozen=True)
 class Host:
     """The developer's machine as constare found it at startup. Read once at the CLI boundary.
 
@@ -326,6 +343,8 @@ class Host:
     env: Mapping[str, str]
     path: str
     """The only value a replay inherits: the PATH the agent and its hooks run with."""
+    contained: Containment = NOT_ENTERED
+    """Set at the CLI boundary, which is where the namespace is entered."""
 
 
 @dataclass(frozen=True)
@@ -380,6 +399,7 @@ class Report:
     seconds: float
     kept: Path | None = None
     """The directory that holds every replay of this run, when the caller asked to keep them."""
+    contained: Containment = NOT_ENTERED
 
     @property
     def exit_code(self) -> ExitCode:

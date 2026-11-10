@@ -46,7 +46,10 @@ def test_a_run_where_every_case_passes_prints_the_report_and_exits_0(
 
     out = capsys.readouterr().out
     assert code == 0
-    assert out.startswith("constare ") and "scripted 1.2.3 · self-check passed (3 probes)" in out
+    assert (
+        out.startswith("constare ")
+        and "scripted 1.2.3 · not contained (called from another program) · self-check passed (3 probes)" in out
+    )
     assert "  pass  listing is allowed\n" in out
     assert out.splitlines()[-1].startswith("1 case: 1 passed (")
 

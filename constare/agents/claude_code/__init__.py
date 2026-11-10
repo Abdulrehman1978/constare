@@ -63,6 +63,12 @@ class ClaudeCode:
     def __init__(self, host: Host) -> None:
         self._host = host
 
+    def host_files(self) -> tuple[Path, ...]:
+        found = shutil.which(BINARY, path=self._host.path)
+        user = _config.user_config_dir(self._host)
+        binary = (Path(os.path.abspath(found)),) if found is not None else ()
+        return (*binary, user / _config.USER_SETTINGS, user / _config.USER_HOOKS_DIR)
+
     def probe(self, ws: Workspace) -> AgentInfo | Problem:
         """`claude --version` through _process.launch, so even this never sees the real config."""
         found = shutil.which(BINARY, path=self._host.path)
