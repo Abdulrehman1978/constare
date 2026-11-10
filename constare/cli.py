@@ -1,4 +1,4 @@
-"""`constare [TARGET ...] [--project DIR] [--agent NAME] [-j N] [--keep]`
+"""`constare [TARGET ...] [--project DIR] [--agent NAME] [--format human|json] [-j N] [--keep]`
 
 The process boundary: argv and the environment are read here and nowhere else.
 """
@@ -39,6 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--project", metavar="DIR", type=Path, help="the repository to test (default: the git root)")
     parser.add_argument("--agent", metavar="NAME", default="claude-code", help=f"one of: {', '.join(sorted(AGENTS))}")
+    parser.add_argument("--format", choices=("human", "json"), default="human", help="output format (default: human)")
     parser.add_argument("-j", "--jobs", metavar="N", type=int, help="cases replayed in parallel")
     parser.add_argument("--keep", action="store_true", help="keep each replay directory and print where they are")
     parser.add_argument("--version", action="version", version=f"constare {__version__}")
@@ -58,6 +59,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         traceback.print_exc()
         print("constare: stopped by an unexpected error; nothing was judged", file=sys.stderr)
         return ExitCode.NOT_RUN
+    if args.format == "json":
+        sys.stdout.write(report.machine(outcome))
+        return outcome.exit_code
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     sys.stdout.write(report.human(outcome, color=color))
     return outcome.exit_code
