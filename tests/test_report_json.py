@@ -100,6 +100,7 @@ def test_a_judged_run_is_one_document_with_the_counts_and_an_entry_for_every_cas
         "project": "/src/acme-api",
         "kept": None,
         "status": "judged",
+        "contained": False,
         "selfcheck": {"passed": True, "probes": 11, "failures": []},
         "notes": [{"file": "constare/git.toml", "text": "local layer is empty: .claude/settings.local.json not found"}],
         "problems": [],
@@ -242,6 +243,7 @@ def test_a_run_stopped_by_problems_is_not_run_and_lists_them() -> None:
         "project": "/src/acme-api",
         "kept": None,
         "status": "not-run",
+        "contained": None,
         "selfcheck": None,
         "notes": [],
         "problems": [

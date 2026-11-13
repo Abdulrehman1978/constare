@@ -225,6 +225,7 @@ def machine(outcome: Outcome) -> str:
         "project": str(outcome.project),
         "kept": str(outcome.kept) if outcome.kept is not None else None,
         "status": "judged" if report is not None else "not-run",
+        "contained": bool(report.contained) if report is not None else None,
         "selfcheck": _selfcheck_entry(outcome.selfcheck),
         "notes": [{"file": note.file, "text": note.text} for note in (report.notes if report is not None else ())],
         "problems": [
