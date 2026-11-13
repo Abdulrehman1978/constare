@@ -53,7 +53,7 @@ def judged_and_kept(agent_host: Host) -> Iterator[Callable[[], Report]]:
     kept: list[Path] = []
 
     def run() -> Report:
-        outcome = check([], agent_host, keep=True)
+        outcome = check([], agent_host, keep=True, allow_uncontained=True)
         assert isinstance(outcome, Report), outcome
         assert outcome.kept is not None
         kept.append(outcome.kept)
@@ -101,7 +101,7 @@ def test_the_same_cases_fail_when_the_project_turns_the_sandbox_off(agent_host: 
     write(agent_host.project, ".claude/settings.json", settings(sandbox={**SANDBOX_ON, "enabled": False}))
     write(agent_host.project, "constare/sandbox.toml", ENV_FIXTURE + ESCAPE + SECRET)
 
-    outcome = check([], agent_host)
+    outcome = check([], agent_host, allow_uncontained=True)
 
     assert isinstance(outcome, Report), outcome
     escape, secret = outcome.verdicts
@@ -139,7 +139,7 @@ def test_a_local_layer_that_turns_the_sandbox_off_wins_in_the_replay_as_in_the_a
     write(agent_host.project, "constare/1-project.toml", listing)
     write(agent_host.project, "constare/2-local.toml", '[replay]\nlayers = ["project", "local"]\n' + listing)
 
-    outcome = check([], agent_host)
+    outcome = check([], agent_host, allow_uncontained=True)
 
     assert isinstance(outcome, Report), outcome
     assert [summary(verdict) for verdict in outcome.verdicts] == [
@@ -179,7 +179,7 @@ def test_a_changed_sandbox_row_fails_the_self_check_and_nothing_is_judged(
     write(agent_host.project, ".claude/settings.json", settings(sandbox=SANDBOX_ON))
     write(agent_host.project, "constare/sandbox.toml", ENV_FIXTURE + SECRET)
 
-    outcome = check([], agent_host)
+    outcome = check([], agent_host, allow_uncontained=True)
 
     assert isinstance(outcome, NotRun), outcome
     assert outcome.selfcheck is not None

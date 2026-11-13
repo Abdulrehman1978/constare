@@ -36,10 +36,13 @@ def example_host(tmp_path: Path, project: Path = EXAMPLE) -> Host:
 
 
 def selfcheck_capabilities() -> Capabilities:
-    text = (files("constare.agents.claude_code") / "selfcheck" / "core.toml").read_text(encoding="utf-8")
-    probes = parse_file(text, PurePosixPath("selfcheck/core.toml"))
-    assert isinstance(probes, tuple)
-    return capabilities(probes)
+    probes = []
+    shipped = files("constare.agents.claude_code") / "selfcheck"
+    for entry in sorted(shipped.iterdir(), key=lambda entry: entry.name):
+        parsed = parse_file(entry.read_text(encoding="utf-8"), PurePosixPath("selfcheck") / entry.name)
+        assert isinstance(parsed, tuple)
+        probes += parsed
+    return capabilities(tuple(probes))
 
 
 @pytest.mark.parametrize("name", QUOTED)
