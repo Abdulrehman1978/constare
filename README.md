@@ -1,6 +1,6 @@
 # constare
 
-constare checks that your coding agent enforces the permission rules, hooks and sandbox settings you wrote. You list tool calls and the decision you expect in plain case files. constare replays each call into the real agent binary, with your own configuration and a scripted stand-in for the model, and reports every call where the agent decided differently.
+constare checks that your coding agent enforces the permission rules, hooks and sandbox settings you wrote. You list tool calls and the decision you expect in plain case files. constare replays each call into the real agent binary, with your own configuration and a scripted stand-in for the model, and reports every call whose decision or effects do not match the case.
 
 It needs no API key and makes no model calls. It is a regression tester for configuration. It runs the calls you wrote down and never searches for ways around a rule.
 
@@ -345,7 +345,7 @@ The self-check also decides what a case may ask for. constare replays the kinds 
 | Code | Meaning |
 |---|---|
 | 0 | Every case passed. |
-| 1 | At least one case failed, because the agent decided differently. |
+| 1 | At least one case failed. The decision, its source, or an effect did not match. |
 | 2 | No case failed, but at least one is unknown. |
 | 3 | Nothing was judged: a case file is invalid, a case asks for something the self-check does not cover, the agent was not found, the self-check failed, or no cases were found. |
 
