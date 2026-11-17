@@ -388,9 +388,10 @@ def map_paths(
     """Rewrite absolute paths that point into the real project or home to the replay's.
 
     Touches permission rule strings (`Read(//home/dev/acme/secrets/**)`) and
-    sandbox path lists. Leaves hook commands alone: `install` copies the
-    files they name to the same relative place. Returns the new settings and
-    each (before, after) pair.
+    sandbox path lists. Leaves hook commands alone. `install` copies the
+    selected layer trees, and `inspect` stops the run when a hook command
+    names a file that copy would miss. Returns the new settings and each
+    (before, after) pair.
     """
     return _mapped(settings, {host.project: str(ws.project), host.home: str(ws.home)})
 

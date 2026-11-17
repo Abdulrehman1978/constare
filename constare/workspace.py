@@ -142,8 +142,9 @@ def furnish(ws: Workspace, case: Case, host: Host) -> None:
     2. write each fixture
     3. for read and edit targets that still do not exist, write PLACEHOLDER_CONTENT
 
-    The plan already refused fixtures that would replace a config layer, so
-    nothing here overwrites a file the adapter installed.
+    `inspect` refuses a fixture that would replace a file a selected layer
+    installs, and `check` returns before this runs. A fixture that reaches
+    here is written over the file already in the workspace.
     """
     for include in case.replay.include:
         source = (host.home if include.root is Root.HOME else host.project) / include.rel

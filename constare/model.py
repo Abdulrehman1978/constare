@@ -90,7 +90,8 @@ class SourcePath:
 
 
 # Actions. One per case. Agent-neutral: adapters map each to their own tool.
-# ACTIONS is the single list; the case-file keys and the plan checks derive from it.
+# ACTIONS is the single list. The case-file keys derive from it.
+# A run accepts a case when the self-check covers it, not because the case is in this list.
 
 
 @dataclass(frozen=True)
