@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -214,6 +215,44 @@ def test_an_include_that_does_not_exist_is_refused(machine: Host, agent: Scripte
 
     assert [text for _, text in problems] == ['"scripts/gaurd.py" does not exist', '"~/bin/tool" does not exist']
     assert all(where.startswith("constare/a.toml") for where, _ in problems)
+
+
+def test_an_include_that_is_not_a_regular_file_is_refused(machine: Host, agent: Scripted) -> None:
+    scripts = machine.project / "scripts"
+    scripts.mkdir()
+    os.mkfifo(scripts / "pipe")
+    text = '[replay]\ninclude = ["scripts"]\n' + one("a", 'shell = "ls"\nexpect = "allow"')
+    write(machine.project, "constare/a.toml", text)
+
+    problems = not_run(check([], machine, agent="scripted"))
+
+    assert problems == [("constare/a.toml: [replay].include", '"scripts" cannot be copied: pipe is not a regular file')]
+    assert agent.replayed == []
+
+
+def test_a_fixture_inside_another_fixture_is_refused(machine: Host, agent: Scripted) -> None:
+    text = '[fixtures]\n"docs" = "not a directory\\n"\n' + one("a", 'read = "docs/a.txt"\nexpect = "ask"')
+    write(machine.project, "constare/a.toml", text)
+
+    problems = not_run(check([], machine, agent="scripted"))
+
+    assert problems == [("constare/a.toml::a", 'fixture "docs" is a file, and "docs/a.txt" is inside it')]
+    assert agent.replayed == []
+
+
+def test_a_fixture_cannot_replace_an_included_directory(machine: Host, agent: Scripted) -> None:
+    write(machine.project, "scripts/ok.sh", "echo ok\n")
+    text = '[replay]\ninclude = ["scripts"]\n[fixtures]\n"scripts" = "nope\\n"\n' + one(
+        "a", 'shell = "ls"\nexpect = "allow"'
+    )
+    write(machine.project, "constare/a.toml", text)
+
+    problems = not_run(check([], machine, agent="scripted"))
+
+    assert problems == [
+        ("constare/a.toml: [fixtures]", '"scripts" is an included directory, so a fixture cannot replace it')
+    ]
+    assert agent.replayed == []
 
 
 def test_a_replay_the_agent_cannot_make_faithful_stops_the_run(machine: Host, agent: Scripted) -> None:

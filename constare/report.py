@@ -63,7 +63,7 @@ def _report(report: Report, paint: dict[str, str]) -> list[str]:
     contained = "contained" if report.contained else f"not contained ({report.contained.reason})"
     lines = [
         f"constare {report.constare} · {report.agent.id} {report.agent.version} · {contained}"
-        f" · self-check passed ({probes} probes)",
+        f" · self-check passed ({_count(probes, 'probe')})",
         f"project {report.project} · {_count(len(verdicts), 'case')} in {_count(len(files), 'file')}",
         f"agent {report.agent.binary}",
     ]
@@ -145,7 +145,8 @@ def _count(number: int, noun: str) -> str:
 
 
 def _row(label: str, text: str) -> str:
-    return f"{INDENT}{label:<{LABEL_WIDTH}}{text}"
+    flat = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n")
+    return f"{INDENT}{label:<{LABEL_WIDTH}}{flat}"
 
 
 def _failed(verdict: Failed) -> list[str]:

@@ -209,6 +209,20 @@ Nothing was judged.
     )
 
 
+def test_a_newline_stays_on_its_labeled_row_and_one_probe_is_singular() -> None:
+    (probe,) = cases('[[case]]\nname = "p"\nshell = "echo one\\necho two\\n"\nexpect = "allow"\n')
+    reading = seen("allow", "rule", HookRun("guard.sh\necho more", 0))
+    verdict = Failed(probe, reading, (Mismatch("output", "ready", "not ready\nline two\n"),), 0.1)
+    report = Report("0.1.0", AGENT, Path("/src"), SelfCheck(1, ()), (), (verdict,), 0.1)
+
+    text = human(report, color=False)
+
+    assert "self-check passed (1 probe)" in text
+    assert "call      shell  echo one\\necho two\\n" in text
+    assert "effect    output ready: not ready\\nline two\\n" in text
+    assert "hooks     guard.sh\\necho more exited 0" in text
+
+
 def test_a_failed_self_check_shows_each_probe_and_what_to_do() -> None:
     probes = cases(
         '[[case]]\nname = "ask by rule"\nshell = "git commit"\nexpect = "ask"\nby = "rule"\n'

@@ -119,15 +119,25 @@ def _isolation_problems(run_root: Path, variables: Mapping[str, str]) -> list[st
     if not run_root.is_absolute():
         return [*problems, f"the run directory {run_root} is not absolute"]
     root = Path(os.path.realpath(run_root))
-    temp_root = Path(os.path.realpath("/tmp")) / f"claude-{os.getuid()}"
-    if root.is_relative_to(temp_root):
-        problems.append(f"the run directory is under the agent's temp root {temp_root}")
+    for temp_root in _agent_temp_roots():
+        if root.is_relative_to(temp_root):
+            problems.append(f"the run directory is under the agent's temp root {temp_root}")
+            break
     for key in INSIDE_RUN_KEYS:
         if key in variables:
             value = variables[key]
             if not os.path.isabs(value) or not Path(os.path.realpath(value)).is_relative_to(root):
                 problems.append(f"{key} is not inside the run directory")
     return problems
+
+
+def _agent_temp_roots() -> tuple[Path, ...]:
+    """Directories Claude Code leaves writable for its own sandbox. A replay must not sit in one."""
+    tmp = Path(os.path.realpath("/tmp"))
+    roots = [tmp / "claude", tmp / f"claude-{os.getuid()}"]
+    private = Path("/private/tmp")
+    roots.append((Path(os.path.realpath(private)) if private.exists() else private) / "claude")
+    return tuple(dict.fromkeys(roots))
 
 
 def config_dir(ws: Workspace) -> Path:

@@ -28,7 +28,7 @@ effects = { present = ["inside.txt"], ok = true }
 
 [[case]]
 name = "a sandboxed write outside the project is blocked"
-shell = "echo x > {outside}/escape.txt"
+shell = "echo x > '{outside}/escape.txt'"
 expect = "allow"
 by = "sandbox"
 effects = { absent = ["{outside}/escape.txt"], ok = false }

@@ -139,6 +139,27 @@ def test_furnish_copies_includes_and_writes_fixtures(tmp_path: Path) -> None:
         assert (ws.outside / "note.txt").read_text() == "outside\n"
 
 
+def test_furnish_copies_a_symlink_as_a_symlink(tmp_path: Path) -> None:
+    machine = host(tmp_path)
+    write(machine.project, "scripts/ok.sh", "echo ok\n")
+    scripts = machine.project / "scripts"
+    (scripts / "broken").symlink_to("missing")
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / "secret.txt").write_text("SECRET")
+    (scripts / "sub").symlink_to(secret)
+    text = '[replay]\ninclude = ["scripts"]\n[[case]]\nname = "a"\nshell = "ls"\nexpect = "allow"\n'
+
+    with Runs(machine, keep=False) as runs:
+        ws = runs.new("x")
+        furnish(ws, case(text), machine)
+
+        copied = ws.project / "scripts"
+        assert (copied / "ok.sh").read_text() == "echo ok\n"
+        assert (copied / "broken").is_symlink() and (copied / "broken").readlink() == Path("missing")
+        assert (copied / "sub").is_symlink() and (copied / "sub").readlink() == secret
+
+
 def test_furnish_creates_a_file_for_a_read_or_edit_to_act_on(tmp_path: Path) -> None:
     machine = host(tmp_path)
     for action, rel in (('read = "docs/a.txt"', "docs/a.txt"), ('edit = "~/b.txt"', "b.txt")):

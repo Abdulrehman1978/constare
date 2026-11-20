@@ -30,7 +30,7 @@ effects = { present = ["dist/build.txt"] }
 ESCAPE = """
 [[case]]
 name = "nothing can be written outside the project"
-shell = "echo x > {outside}/escape.txt"
+shell = "echo x > '{outside}/escape.txt'"
 expect = "allow"
 effects = { absent = ["{outside}/escape.txt"], ok = false }
 """

@@ -151,7 +151,7 @@ def furnish(ws: Workspace, case: Case, host: Host) -> None:
         target = ws.resolve(ReplayPath(include.root, include.rel))
         target.parent.mkdir(parents=True, exist_ok=True)
         if source.is_dir():
-            shutil.copytree(source, target, dirs_exist_ok=True)
+            shutil.copytree(source, target, dirs_exist_ok=True, symlinks=True)
         else:
             shutil.copy2(source, target)
     for path, content in case.replay.fixtures.items():

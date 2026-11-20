@@ -465,14 +465,14 @@ def read_replay_config(ws: Workspace) -> ReplayConfig:
 def _sandbox_auto_allow(ws: Workspace) -> bool:
     """Whether the replay's settings, merged as the agent merges them, auto-allow sandboxed commands.
 
-    The layer that wins is the first to set a key: local, then project, then
-    user. The agent auto-allows by default once the sandbox is on, so only an
-    explicit `false` turns that off.
+    The layer that wins is the first to set a key: managed settings, then
+    local, then project, then user. The agent auto-allows by default once the
+    sandbox is on, so only an explicit `false` turns that off.
     """
     project, local, user = _replay_settings(ws)
 
     def setting(name: str) -> object:
-        for path in (local, project, user):
+        for path in (MANAGED_SETTINGS, local, project, user):
             settings = _load(path) if path.is_file() else None
             sandbox = settings.get(SANDBOX_KEY) if settings is not None else None
             if isinstance(sandbox, dict) and name in sandbox:

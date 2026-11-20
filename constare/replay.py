@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from itertools import groupby
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from . import casefile, workspace
 from .agents import AGENTS, Agent, Capabilities, capabilities
@@ -22,6 +22,7 @@ from .model import (
     ActionKind,
     AgentInfo,
     Case,
+    Edit,
     ExpectAllow,
     Host,
     Note,
@@ -29,6 +30,7 @@ from .model import (
     Outcome,
     Passed,
     Problem,
+    Read,
     Report,
     Root,
     SelfCheck,
@@ -212,6 +214,72 @@ def plan(cases: Sequence[Case], caps: Capabilities, host: Host, allow_uncontaine
                 problems.append(Problem(f"{file}: [replay].include", f'"{shown}" does not exist'))
             elif not _readable(source):
                 problems.append(Problem(f"{file}: [replay].include", f'"{shown}" cannot be read'))
+            else:
+                blocked = _not_copyable(source)
+                if blocked is not None:
+                    problems.append(Problem(f"{file}: [replay].include", f'"{shown}" cannot be copied: {blocked}'))
+    problems += _layout_problems(cases, host)
+    return problems
+
+
+def _not_copyable(source: Path, root: Path | None = None) -> str | None:
+    """Why furnish cannot copy this tree, or None when every entry is a file, directory, or symlink."""
+    if source.is_symlink():
+        return None
+    base = source if root is None else root
+    if source.is_dir():
+        try:
+            children = list(source.iterdir())
+        except OSError as error:
+            return str(error)
+        for child in children:
+            found = _not_copyable(child, base)
+            if found is not None:
+                return found
+        return None
+    if source.is_file():
+        return None
+    name = source.name if source == base else source.relative_to(base).as_posix()
+    return f"{name} is not a regular file"
+
+
+def _layout_problems(cases: Sequence[Case], host: Host) -> list[Problem]:
+    """A fixture that is a file where a later path needs a directory, or that replaces an included directory."""
+    problems: list[Problem] = []
+    for file, group in groupby(cases, key=lambda case: case.file):
+        using = list(group)
+        replay = using[0].replay
+        fixtures = tuple(replay.fixtures)
+        for include in replay.include:
+            source = (host.home if include.root is Root.HOME else host.project) / include.rel
+            shown = ("~/" if include.root is Root.HOME else "") + include.rel.as_posix()
+            same = any(fixture.root is include.root and fixture.rel == include.rel for fixture in fixtures)
+            if source.is_dir() and not source.is_symlink() and same:
+                problems.append(
+                    Problem(
+                        f"{file}: [fixtures]",
+                        f'"{shown}" is an included directory, so a fixture cannot replace it',
+                    )
+                )
+        for fixture in fixtures:
+            for other in fixtures:
+                if other.root is fixture.root and other.rel != fixture.rel and other.rel.is_relative_to(fixture.rel):
+                    problems.append(
+                        Problem(
+                            f"{file}: [fixtures]",
+                            f'"{fixture}" is a file, and "{other}" is inside it',
+                        )
+                    )
+        for case in using:
+            action = case.action
+            if not isinstance(action, Read | Edit):
+                continue
+            for fixture in fixtures:
+                path = action.path
+                if fixture.root is path.root and path.rel != fixture.rel and path.rel.is_relative_to(fixture.rel):
+                    problems.append(
+                        Problem(case.id, f'fixture "{fixture}" is a file, and "{path}" is inside it')
+                    )
     return problems
 
 

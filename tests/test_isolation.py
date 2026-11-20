@@ -115,9 +115,15 @@ def test_a_home_that_links_out_of_the_run_directory_is_refused(tmp_path: Path) -
         IsolatedEnv(run, isolated(run))
 
 
-def test_a_run_directory_under_the_agents_temp_root_is_refused() -> None:
-    run = Path(f"/tmp/claude-{os.getuid()}/some-session/run")
-
+@pytest.mark.parametrize(
+    "run",
+    [
+        Path("/tmp/claude/some-session/run"),
+        Path("/private/tmp/claude/some-session/run"),
+        Path(f"/tmp/claude-{os.getuid()}/some-session/run"),
+    ],
+)
+def test_a_run_directory_under_the_agents_temp_root_is_refused(run: Path) -> None:
     with pytest.raises(IsolationError):
         IsolatedEnv(run, isolated(run))
 

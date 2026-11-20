@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from constare.agents.claude_code import ClaudeCode, _signals
+from constare.agents.claude_code import ClaudeCode, _config, _signals
 from constare.agents.claude_code._config import read_replay_config
 from constare.agents.claude_code._signals import SANDBOXED, read
 from constare.casefile import parse_file
@@ -32,6 +32,7 @@ from constare.model import (
     Passed,
     Reading,
     Seen,
+    Shell,
     ToolResult,
     Unseen,
     UnseenReason,
@@ -143,8 +144,15 @@ def sandbox(**keys: object) -> str:
     ],
 )
 def test_the_replay_config_says_whether_sandboxed_commands_run_without_asking(
-    ws: Workspace, project: str | None, local: str | None, user: str | None, expected: bool
+    ws: Workspace,
+    project: str | None,
+    local: str | None,
+    user: str | None,
+    expected: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(_config, "MANAGED_SETTINGS", tmp_path / "no-managed-settings.json")
     for root, rel, text in (
         (ws.project, ".claude/settings.json", project),
         (ws.project, ".claude/settings.local.json", local),
@@ -154,6 +162,27 @@ def test_the_replay_config_says_whether_sandboxed_commands_run_without_asking(
             write(root, rel, text)
 
     assert read_replay_config(ws).sandbox_auto_allow is expected
+
+
+def test_managed_settings_win_when_they_set_a_sandbox_key(
+    ws: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    managed = tmp_path / "managed-settings.json"
+    monkeypatch.setattr(_config, "MANAGED_SETTINGS", managed)
+    write(ws.project, ".claude/settings.json", sandbox(enabled=True, autoAllowBashIfSandboxed=True))
+    managed.write_text(sandbox(autoAllowBashIfSandboxed=False), encoding="utf-8")
+
+    assert read_replay_config(ws).sandbox_auto_allow is False
+
+    managed.write_text(sandbox(enabled=True), encoding="utf-8")
+    (ws.project / ".claude/settings.json").unlink()
+
+    assert read_replay_config(ws).sandbox_auto_allow is True
+
+
+def test_the_outside_write_probe_quotes_the_path_it_substitutes() -> None:
+    assert isinstance(OUTSIDE.action, Shell)
+    assert OUTSIDE.action.command == "echo x > '{outside}/escape.txt'"
 
 
 def test_there_is_a_recording_for_every_sandbox_probe_and_no_other() -> None:
