@@ -159,6 +159,15 @@ def test_an_allowed_call_that_never_arrived_at_the_stand_in_is_not_a_pass() -> N
     assert "never arrived" in reading.detail
 
 
+def test_a_removed_tool_that_the_stand_in_still_ran_is_not_a_deny() -> None:
+    call, facts = probe_replay(MCP_DENY)
+    assert facts.mcp is not None
+
+    reading = unseen(read(call, with_log(facts, set(facts.mcp.log.offered), (facts.mcp.tool,)), MCP_DENY))
+
+    assert reading.reason == UnseenReason.SIGNALS_DISAGREE
+
+
 def test_a_call_that_arrived_although_the_agent_says_it_asked_is_not_read() -> None:
     call, facts = probe_replay(MCP_ASK)
 

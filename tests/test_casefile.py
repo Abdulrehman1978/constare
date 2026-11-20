@@ -199,6 +199,12 @@ def test_every_action_kind_is_read() -> None:
     ]
 
 
+def test_an_http_fetch_is_a_real_call() -> None:
+    parsed = cases('[[case]]\nname = "x"\nfetch = "http://example.com/"\nexpect = "deny"\n')
+
+    assert parsed[0].action == Fetch("http://example.com/")
+
+
 def test_a_write_without_content_writes_a_placeholder() -> None:
     parsed = cases('[[case]]\nname = "x"\nwrite = "a.txt"\nexpect = "ask"\n')
 

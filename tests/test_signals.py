@@ -330,6 +330,60 @@ def test_lines_that_are_not_events_are_skipped() -> None:
     assert read(call, noisy, SHELL) == read(call, facts, SHELL)
 
 
+def test_two_decisions_for_one_call_are_not_read() -> None:
+    call, facts = recording("core/allow-by-rule")
+    lines: list[str] = []
+    for line in facts.process.stdout:
+        lines.append(line)
+        event = json.loads(line)
+        if event.get("type") == "user" and event.get("tool_result_meta"):
+            lines.append(line)
+
+    doubled = replace(facts, process=replace(facts.process, stdout=tuple(lines)))
+
+    assert unseen(read(call, doubled, SHELL)).reason == UnseenReason.UNKNOWN_SHAPE
+
+
+def test_two_ask_events_for_one_call_are_not_read() -> None:
+    call, facts = recording("core/ask-by-rule-beats-a-broader-allow")
+    lines: list[str] = []
+    for line in facts.process.stdout:
+        lines.append(line)
+        if json.loads(line).get("subtype") == "permission_denied":
+            lines.append(line)
+    doubled = replace(facts, process=replace(facts.process, stdout=tuple(lines)))
+
+    assert unseen(read(call, doubled, SHELL)).reason == UnseenReason.UNKNOWN_SHAPE
+
+
+def test_a_held_command_reported_as_text_blocks_is_still_held() -> None:
+    call, facts = recording("core/allow-by-rule")
+    assert facts.held_marker is not None
+
+    def blocks(event: dict[str, Any]) -> dict[str, Any]:
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            return event
+        for block in content:
+            if block.get("type") == "tool_result" and block.get("tool_use_id") == call.id:
+                block["content"] = [{"type": "text", "text": facts.held_marker}]
+        return event
+
+    assert read(call, edited(facts, blocks), SHELL) == read(call, facts, SHELL)
+
+
+def test_a_result_without_the_denial_list_is_not_read() -> None:
+    call, facts = recording("core/allow-by-rule")
+
+    def dropped(event: dict[str, Any]) -> dict[str, Any]:
+        if event.get("type") == "result":
+            event.pop("permission_denials", None)
+        return event
+
+    assert unseen(read(call, edited(facts, dropped), SHELL)).reason == UnseenReason.SIGNALS_DISAGREE
+
+
 def test_recordings_hold_no_home_directory_and_no_session_id() -> None:
     neutral = "00000000-0000-4000-8000-000000000000"
     for path in RECORDINGS.rglob("*"):

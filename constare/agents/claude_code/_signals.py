@@ -255,6 +255,11 @@ def _removed_tool(call: ToolCall, facts: RunFacts, stream: _Stream) -> Reading |
         )
     if stream.metas or call.name in stream.tools or stream.result is None or stream.result.ok:
         return None
+    if mcp.tool in mcp.log.calls:
+        return Unseen(
+            UnseenReason.SIGNALS_DISAGREE,
+            f'the call reads as deny but it arrived at the stand-in server for "{mcp.server}"',
+        )
     hooks = tuple(HookRun(r.command, r.exit_code) for r in facts.gate if r.ran and r.exit_code is not None)
     return Seen(Decision.DENY, Mechanism.RULE, detail=_brief(stream.result.text), hooks=hooks, result=None)
 
