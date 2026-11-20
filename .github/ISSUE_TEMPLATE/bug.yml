@@ -1,0 +1,57 @@
+name: Bug
+description: A constare command did something you did not expect.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The first line of the report. It starts with the constare version and names the agent version.
+    validations:
+      required: true
+  - type: dropdown
+    id: exit
+    attributes:
+      label: Exit code
+      description: 0 every case passed, 1 a case failed, 2 a case is unknown, 3 nothing was judged.
+      options:
+        - "0"
+        - "1"
+        - "2"
+        - "3"
+    validations:
+      required: true
+  - type: input
+    id: contained
+    attributes:
+      label: Containment
+      description: Copy the contained phrase from the report header.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The constare command you ran.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Paste the report. Delete home directory paths, the agent binary path, and secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What you expected the report to say.
+    validations:
+      required: true
+  - type: textarea
+    id: case
+    attributes:
+      label: Case
+      description: Paste the case file when the report judged one. Delete secrets, tokens, and home directory paths.
+    validations:
+      required: false

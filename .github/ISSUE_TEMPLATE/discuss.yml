@@ -1,0 +1,20 @@
+name: Discussion
+description: Permission design, the namespace, or the meaning of a reported decision. Discuss this before writing code.
+body:
+  - type: dropdown
+    id: topic
+    attributes:
+      label: Topic
+      options:
+        - Permission design
+        - The namespace
+        - The meaning of a reported decision
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behavior you want discussed. Do not paste a patch.
+    validations:
+      required: true
