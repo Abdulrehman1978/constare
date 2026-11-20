@@ -162,6 +162,17 @@ def test_a_project_without_cases_is_not_a_pass(machine: Host, agent: Scripted) -
     assert agent.replayed == []
 
 
+def test_a_broken_self_check_file_stops_the_run(machine: Host, agent: Scripted, tmp_path: Path) -> None:
+    write(tmp_path, "selfcheck/zzz-broken.toml", "[[case]\n")
+    write(machine.project, "constare/a.toml", one("a", 'shell = "ls"\nexpect = "allow"'))
+
+    problems = not_run(check([], machine, agent="scripted"))
+
+    assert len(problems) == 1
+    assert "selfcheck/zzz-broken.toml" in problems[0][0]
+    assert agent.replayed == []
+
+
 def test_an_unknown_agent_is_refused(machine: Host) -> None:
     write(machine.project, "constare/a.toml", one("a", 'shell = "ls"\nexpect = "allow"'))
 

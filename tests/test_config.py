@@ -279,6 +279,18 @@ def test_a_hook_that_names_a_system_file_is_not_a_problem(machine: Host) -> None
     assert inspected(machine)[0] == []
 
 
+def test_a_settings_fixture_that_is_not_json_stops_the_run(machine: Host) -> None:
+    text = (
+        "[replay]\nlayers = []\n[fixtures]\n"
+        '".claude/settings.json" = "{not json"\n' + ONE_CASE
+    )
+
+    problems, _ = inspected(machine, text)
+
+    assert len(problems) == 1
+    assert "not a JSON object" in problems[0].text
+
+
 def test_a_hook_file_provided_as_a_fixture_is_present(machine: Host) -> None:
     write(machine.project, "scripts/guard.py", "print('the real one')\n")
     text = (
