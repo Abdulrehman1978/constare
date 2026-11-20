@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from constare.agents.claude_code._process import ToolCall
+from constare.agents.claude_code._process import GateRecord, ToolCall
 from constare.agents.claude_code._signals import FetchFacts, McpFacts, RunFacts, read
 from constare.casefile import parse_file
 from constare.model import Case, Decision, Mechanism, Reading, Seen, Unseen, UnseenReason
@@ -157,6 +157,15 @@ def test_an_allowed_call_that_never_arrived_at_the_stand_in_is_not_a_pass() -> N
 
     assert reading.reason == UnseenReason.STANDIN_DOWN
     assert "never arrived" in reading.detail
+
+
+def test_a_removed_tool_is_not_a_deny_when_the_gate_held_another_command() -> None:
+    call, facts = probe_replay(MCP_DENY)
+
+    held = replace(facts, gate=(*facts.gate, GateRecord("sh hook-that-never-ran.sh", False, None)))
+    reading = unseen(read(call, held, MCP_DENY))
+
+    assert reading.reason == UnseenReason.GATE_HELD_OTHER
 
 
 def test_a_removed_tool_that_the_stand_in_still_ran_is_not_a_deny() -> None:

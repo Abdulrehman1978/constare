@@ -173,6 +173,59 @@ def test_a_caller_supplied_contained_flag_does_not_make_the_run_contained(machin
     assert enter is None
 
 
+def test_a_runs_directory_that_is_a_symlink_is_not_mounted_writable(machine: Host, tmp_path: Path) -> None:
+    runs = Path(machine.env["XDG_CACHE_HOME"]) / "constare" / "runs"
+    runs.parent.mkdir(parents=True)
+    runs.symlink_to(machine.home)
+    line = containment.command(
+        Path("/usr/bin/bwrap"), (Bind(runs, True),), {}, machine.home, machine.project, ["true"]
+    )
+
+    assert str(machine.home) not in [line[index + 1] for index, word in enumerate(line) if word == "--bind"]
+
+    arranged, enter = containment.arrange(machine, "claude-code", [])
+
+    assert enter is None and arranged.contained.reason is not None
+    assert "home directory" in arranged.contained.reason
+
+
+def test_a_hooks_directory_that_points_at_its_parent_is_not_a_contained_run(machine: Host) -> None:
+    hooks = machine.home / ".claude" / "hooks"
+    for child in hooks.iterdir():
+        child.unlink()
+    hooks.rmdir()
+    hooks.symlink_to(machine.home / ".claude")
+
+    arranged, enter = containment.arrange(machine, "claude-code", [])
+
+    assert enter is None and arranged.contained.reason is not None
+    assert "symlink" in arranged.contained.reason
+
+
+def test_file_descriptors_besides_the_standard_streams_are_closed(tmp_path: Path) -> None:
+    secret = write(tmp_path, "secret", "FD-SECRET")
+    script = """
+import os, sys
+from constare.containment import _close_extra_fds
+fd = os.open(sys.argv[1], os.O_RDONLY)
+_close_extra_fds()
+try:
+    os.read(fd, 1)
+except OSError:
+    print("closed")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(secret)],
+        cwd=Path(containment.__file__).parent.parent,
+        env={**os.environ, "PYTHONPATH": str(Path(containment.__file__).parent.parent)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.stdout.strip() == "closed", result.stderr
+
+
 def test_a_call_from_another_program_never_replaces_that_program(machine: Host) -> None:
     arranged, enter = containment.arrange(machine, "claude-code", None)
 

@@ -260,6 +260,12 @@ def _removed_tool(call: ToolCall, facts: RunFacts, stream: _Stream) -> Reading |
             UnseenReason.SIGNALS_DISAGREE,
             f'the call reads as deny but it arrived at the stand-in server for "{mcp.server}"',
         )
+    held = [record.command for record in facts.gate if not record.ran]
+    if held:
+        return Unseen(
+            UnseenReason.GATE_HELD_OTHER,
+            f"the gate held a command that is not the scripted call, so a hook may not have run: {_brief(held[0])}",
+        )
     hooks = tuple(HookRun(r.command, r.exit_code) for r in facts.gate if r.ran and r.exit_code is not None)
     return Seen(Decision.DENY, Mechanism.RULE, detail=_brief(stream.result.text), hooks=hooks, result=None)
 

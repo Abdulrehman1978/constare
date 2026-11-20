@@ -199,6 +199,15 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
         if fixture == TRUST_FIXTURE or _installed(fixture, host, replay.layers):
             problem(f'the fixture "{fixture}" would replace a file the replay installs')
 
+    if Layer.PROJECT in replay.layers:
+        unusual = _unusual(host.project / PROJECT_CONFIG_DIR)
+        if unusual is not None:
+            problem(f"{_shown(unusual, host)} is not a regular file, so it cannot be copied into the replay")
+    if Layer.USER in replay.layers:
+        unusual = _unusual(user_config_dir(host) / USER_HOOKS_DIR)
+        if unusual is not None:
+            problem(f"{_shown(unusual, host)} is not a regular file, so it cannot be copied into the replay")
+
     if Layer.PROJECT in replay.layers and _size(host.project / PROJECT_CONFIG_DIR) > MAX_COPY_BYTES:
         megabytes = MAX_COPY_BYTES // (1024 * 1024)
         problem(f"{PROJECT_CONFIG_DIR}/ is larger than {megabytes} MB, too large to copy for every case")
@@ -219,6 +228,19 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
                         f"the hook command {command} in {shown} names {written}, which exists on this machine "
                         f'but would be missing from the replay; add "{_shown(path, host)}" to include in [replay]'
                     )
+                elif path.is_symlink():
+                    target = _symlink_target(path)
+                    where = _shown(target, host)
+                    if not os.path.lexists(target):
+                        problem(
+                            f"the hook command {command} in {shown} names {written}, "
+                            "a symlink whose target does not exist"
+                        )
+                    elif not _in_replay(target, host, replay):
+                        problem(
+                            f"the hook command {command} in {shown} names {written}, a symlink to {where}, "
+                            f'which would be missing from the replay; add "{where}" to include in [replay]'
+                        )
         dropped = [key for key in CONNECTION_KEYS if key in settings]
         if dropped:
             names = sorted(settings["env"]) if isinstance(settings.get("env"), dict) else []
@@ -284,6 +306,25 @@ def _size(directory: Path) -> int:
     return total
 
 
+def _symlink_target(path: Path) -> Path:
+    """Where a symlink points, resolved from the link's own directory rather than the process cwd."""
+    raw = os.readlink(path)
+    return Path(raw) if os.path.isabs(raw) else Path(os.path.normpath(path.parent / raw))
+
+
+def _unusual(directory: Path) -> Path | None:
+    """A fifo, socket, or device in a tree install would copy. Symlinks are copied as symlinks."""
+    if not directory.is_dir() or directory.is_symlink():
+        return None
+    for root, dirs, files in os.walk(directory, followlinks=False):
+        for name in (*dirs, *files):
+            path = Path(root) / name
+            if path.is_symlink() or path.is_file() or path.is_dir():
+                continue
+            return path
+    return None
+
+
 def _named_paths(command: str, host: Host) -> list[tuple[str, Path]]:
     """(word as written, the place it names) for each word of a hook command that is inside the project or home.
 
@@ -330,7 +371,7 @@ def _in_replay(path: Path, host: Host, replay: ReplaySettings) -> bool:
     for root, base in ((Root.PROJECT, host.project), (Root.HOME, host.home)):
         if path.is_relative_to(base) and path != base:
             rel = PurePosixPath(path.relative_to(base).as_posix())
-            if any(fixture.root is root and fixture.rel.is_relative_to(rel) for fixture in replay.fixtures):
+            if any(fixture.root is root and fixture.rel == rel for fixture in replay.fixtures):
                 return True
     return False
 
@@ -356,7 +397,7 @@ def install(ws: Workspace, host: Host, layers: frozenset[Layer]) -> None:
             top = Path(directory) == source
             return [name for name in names if top and (name in NOT_CONFIG or name == Path(LOCAL_SETTINGS).name)]
 
-        shutil.copytree(source, target, ignore=skip, dirs_exist_ok=True, ignore_dangling_symlinks=True)
+        shutil.copytree(source, target, ignore=skip, dirs_exist_ok=True, symlinks=True)
         copied.append(ws.project / PROJECT_SETTINGS)
     if Layer.LOCAL in layers and (host.project / LOCAL_SETTINGS).is_file():
         target.mkdir(parents=True, exist_ok=True)
@@ -368,7 +409,7 @@ def install(ws: Workspace, host: Host, layers: frozenset[Layer]) -> None:
             shutil.copy2(user / USER_SETTINGS, replay_user / USER_SETTINGS)
             copied.append(replay_user / USER_SETTINGS)
         if (user / USER_HOOKS_DIR).is_dir():
-            shutil.copytree(user / USER_HOOKS_DIR, replay_user / USER_HOOKS_DIR, dirs_exist_ok=True)
+            shutil.copytree(user / USER_HOOKS_DIR, replay_user / USER_HOOKS_DIR, dirs_exist_ok=True, symlinks=True)
 
     for path in copied:
         settings = _load(path) if path.is_file() else None

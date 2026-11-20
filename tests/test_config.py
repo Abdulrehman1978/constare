@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -487,6 +488,69 @@ def test_neutralise_leaves_harmless_settings_untouched(ws: Workspace) -> None:
 
     assert neutralise(ws) is None
     assert (ws.project / ".claude/settings.json").read_text() == text
+
+
+def test_a_relative_hook_symlink_is_kept_and_its_target_must_be_in_the_replay(
+    machine: Host, ws: Workspace
+) -> None:
+    write(machine.project, "bin/guard.sh", "#!/bin/sh\nexit 0\n", mode=0o755)
+    hook_dir = machine.project / ".claude" / "hooks"
+    hook_dir.mkdir(parents=True)
+    (hook_dir / "guard.sh").symlink_to("../../bin/guard.sh")
+    write(machine.project, ".claude/settings.json", settings(hooks=hooks(HOOK)))
+
+    problems, _ = inspected(machine)
+    install(ws, machine, frozenset({Layer.PROJECT}))
+
+    copied = ws.project / ".claude" / "hooks" / "guard.sh"
+    assert copied.is_symlink() and copied.readlink() == Path("../../bin/guard.sh")
+    assert any("bin/guard.sh" in problem.text for problem in problems)
+
+
+def test_a_fixture_stored_below_a_hook_path_does_not_count_as_that_file(machine: Host) -> None:
+    write(machine.project, "scripts/guard.py", "print(1)\n")
+    text = (
+        "[replay]\nlayers = []\n[fixtures]\n"
+        f'".claude/settings.json" = {literal(settings(hooks=hooks("python3 scripts/guard.py")))}\n'
+        '"scripts/guard.py/extra" = "x"\n' + ONE_CASE
+    )
+
+    assert len(inspected(machine, text)[0]) == 1
+
+
+def test_a_symlink_is_not_copied_by_the_size_of_its_target(
+    machine: Host, ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_config, "MAX_COPY_BYTES", 100)
+    write(machine.project, ".claude/settings.json", "{}")
+    outside = write(machine.project.parent, "huge.bin", "x" * 5000)
+    (machine.project / ".claude" / "big.bin").symlink_to(outside)
+
+    assert inspected(machine)[0] == []
+    install(ws, machine, frozenset({Layer.PROJECT}))
+
+    assert (ws.project / ".claude" / "big.bin").is_symlink()
+
+
+def test_a_fifo_in_the_config_directory_stops_the_run_before_copying(machine: Host) -> None:
+    write(machine.project, ".claude/settings.json", "{}")
+    os.mkfifo(machine.project / ".claude" / "pipe")
+
+    problems, _ = inspected(machine)
+
+    assert any("pipe" in problem.text for problem in problems)
+
+
+def test_a_dangling_user_hook_symlink_is_copied_rather_than_raising(machine: Host, ws: Workspace) -> None:
+    write(machine.home, ".claude/settings.json", "{}")
+    hooks = machine.home / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "user-guard.sh").symlink_to("/no/such/user-guard.sh")
+
+    install(ws, machine, frozenset({Layer.USER}))
+
+    copied = ws.home / ".claude" / "hooks" / "user-guard.sh"
+    assert copied.is_symlink() and os.readlink(copied) == "/no/such/user-guard.sh"
 
 
 def test_neutralise_refuses_settings_it_cannot_read(ws: Workspace) -> None:

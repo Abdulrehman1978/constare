@@ -78,6 +78,9 @@ class Scripted:
         self.info: AgentInfo | Problem = AgentInfo("scripted", "1.2.3", Path("/opt/scripted"))
         self._lock = threading.Lock()
 
+    def host_files(self) -> tuple[Path, ...]:
+        return ()
+
     def probe(self, ws: Workspace) -> AgentInfo | Problem:
         return self.info
 
