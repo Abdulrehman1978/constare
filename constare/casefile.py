@@ -10,12 +10,14 @@ Pure apart from `parse_target`, `discover` and `load`, which look at files.
 
 from __future__ import annotations
 
+import math
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import get_close_matches
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import TypeVar
 
 from .model import (
@@ -88,6 +90,28 @@ class Target:
 
 
 def parse_target(arg: str, cwd: Path) -> Target:
+    """`file`, `directory`, or `file::case name`. A `::` inside the file name stays part of the file.
+
+    When the whole argument exists, it is the file or directory. Otherwise the
+    longest existing file to the left of a `::` is the file and the rest is
+    the case name. A path that does not exist keeps the old first split, so a
+    missing file is still named.
+    """
+    whole = (cwd / arg).resolve()
+    if whole.exists():
+        return Target(whole, None)
+    found: tuple[int, Target] | None = None
+    start = 0
+    while True:
+        at = arg.find(TARGET_SEPARATOR, start)
+        if at < 0:
+            break
+        path = (cwd / arg[:at]).resolve()
+        if path.is_file() and (found is None or at > found[0]):
+            found = (at, Target(path, arg[at + len(TARGET_SEPARATOR) :]))
+        start = at + len(TARGET_SEPARATOR)
+    if found is not None:
+        return found[1]
     path_text, separator, name = arg.partition(TARGET_SEPARATOR)
     return Target((cwd / path_text).resolve(), name if separator else None)
 
@@ -152,8 +176,8 @@ def _entry_name(name: str, entry: str) -> str:
 
 
 def _selects(wanted: str, case: Case) -> bool:
-    """A target names a case exactly, or names a list case and so every entry of it."""
-    return case.name == wanted or case.name.startswith(f"{wanted} [")
+    """A target names a case exactly, or names a list and so every entry expanded from that name."""
+    return case.name == wanted or case.list_name == wanted
 
 
 def parse_file(text: str, file: PurePosixPath) -> tuple[Case, ...] | list[CaseFileError]:
@@ -182,15 +206,15 @@ def parse_file(text: str, file: PurePosixPath) -> tuple[Case, ...] | list[CaseFi
     cases: list[Case] = []
     for position, table in enumerate(tables, start=1):
         name = table.get("name") if isinstance(table, dict) else None
-        where = f'case {position} ("{name}")' if isinstance(name, str) and name else f"case {position}"
+        where = f'case {position} ("{_one_line(name)}")' if isinstance(name, str) and name else f"case {position}"
         problems: list[str] = []
         parsed = _parse_case(table, problems.append)
-        for case_name, action, expect in parsed:
+        for case_name, action, expect, list_name in parsed:
             if any(case.name == case_name for case in cases):
                 problems.append(f'the name "{case_name}" is already used in this file')
             elif not problems:
                 case_id = CaseId(f"{file.as_posix()}{TARGET_SEPARATOR}{case_name}")
-                cases.append(Case(case_id, file, case_name, action, expect, settings))
+                cases.append(Case(case_id, file, case_name, action, expect, settings, list_name))
         for problem in problems:
             at(where)(problem)
     return errors or tuple(cases)
@@ -233,7 +257,7 @@ def parse_replay(table: object, file: PurePosixPath) -> ReplaySettings | list[Ca
 def _parse_fixtures(table: object, at: Callable[[str], Fail]) -> Mapping[ReplayPath, str]:
     if not isinstance(table, dict):
         at("[fixtures]")("must be a table")
-        return {}
+        return MappingProxyType({})
     fixtures: dict[ReplayPath, str] = {}
     for key, content in table.items():
         fail = at(f'[fixtures]."{key}"')
@@ -246,10 +270,10 @@ def _parse_fixtures(table: object, at: Callable[[str], Fail]) -> Mapping[ReplayP
             fail("names the same file as another fixture")
         else:
             fixtures[path] = content
-    return fixtures
+    return MappingProxyType(fixtures)
 
 
-def _parse_case(table: object, fail: Fail) -> list[tuple[str, Action, Expectation]]:
+def _parse_case(table: object, fail: Fail) -> list[tuple[str, Action, Expectation, str | None]]:
     """One `[[case]]` table to (name, action, expectation): one, or one per entry of a list.
 
     Every problem goes to `fail`. The caller drops the result when there was any.
@@ -263,6 +287,8 @@ def _parse_case(table: object, fail: Fail) -> list[tuple[str, Action, Expectatio
     if not isinstance(name, str) or not name:
         fail('"name" is required and must be a non-empty string')
         name = ""
+    elif any(ord(char) < 32 or ord(char) == 127 for char in name):
+        fail('"name" cannot contain a control character')
 
     present = [key for key in ACTION_KEYS if key in table]
     if len(present) != 1:
@@ -280,6 +306,7 @@ def _parse_case(table: object, fail: Fail) -> list[tuple[str, Action, Expectatio
     if not _is_json_object(arguments):
         fail('"input" must be a table of plain values: strings, numbers, booleans, lists and tables')
         arguments = {}
+    arguments = MappingProxyType(dict(arguments))
 
     expect = _parse_expect(table, kind, fail)
     if kind is None:
@@ -289,7 +316,8 @@ def _parse_case(table: object, fail: Fail) -> list[tuple[str, Action, Expectatio
     entries = value if isinstance(value, list) else [value]
     if not entries:
         fail(f'"{kind}" is an empty list')
-    named: list[tuple[str, Action]] = []
+    list_name = name if isinstance(value, list) else None
+    named: list[tuple[str, Action, str | None]] = []
     for entry in entries:
         if not isinstance(entry, str):
             fail(f'"{kind}" must be a string or a list of strings')
@@ -300,8 +328,8 @@ def _parse_case(table: object, fail: Fail) -> list[tuple[str, Action, Expectatio
             if isinstance(action, str):
                 fail(action)
             else:
-                named.append((_entry_name(name, entry) if isinstance(value, list) else name, action))
-    return [] if expect is None else [(case_name, action, expect) for case_name, action in named]
+                named.append((_entry_name(name, entry) if list_name is not None else name, action, list_name))
+    return [] if expect is None else [(case_name, action, expect, base) for case_name, action, base in named]
 
 
 def _parse_expect(table: Mapping[str, object], kind: ActionKind | None, fail: Fail) -> Expectation | None:
@@ -350,9 +378,14 @@ def _parse_effects(table: object, fail: Fail) -> Effects | None:
                 problems.append(path)
             else:
                 found.append(path)
+        if len(found) != len(set(found)):
+            problems.append(f'"{key}" names the same file more than once')
         return tuple(found)
 
     present, absent = paths("present"), paths("absent")
+    both = [str(path) for path in present if path in absent]
+    if both:
+        problems.append(f'"present" and "absent" both name {", ".join(both)}')
     ok = table.get("ok")
     if ok is not None and not isinstance(ok, bool):
         problems.append('"ok" in "effects" must be true or false')
@@ -417,10 +450,18 @@ def parse_path(text: str, *, roots: frozenset[Root]) -> ReplayPath | str:
                 f'"{text}" starts with {text.partition("/")[0]}, which is not a place in the replay; those are {places}'
             )
     rel = PurePosixPath(rest)
+    if "\x00" in rest:
+        return f'"{text}" contains a NUL byte, and a case can only name files inside the replay'
     if ".." in rel.parts:
         return f'"{text}" contains "..", and a case can only name files inside the replay'
-    if rel.is_absolute() or not rel.parts:
+    if not rel.parts:
         return f'"{text}" is an empty path'
+    if rel.is_absolute():
+        return (
+            f'"{text}" is an absolute path, and a case can only name files inside the replay. '
+            'Write a relative path for the project, "~/..." for the home directory '
+            'or "{outside}/..." for a directory outside the project'
+        )
     if root not in roots:
         return f'"{text}" points into the replay\'s {root} directory, which is not accepted here'
     return ReplayPath(root, rel)
@@ -461,12 +502,19 @@ def _is_json_object(value: object) -> bool:
 def _is_json(value: object) -> bool:
     if isinstance(value, list):
         return all(_is_json(item) for item in value)
-    return value is None or isinstance(value, str | int | float | bool) or _is_json_object(value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, str | int | bool) or _is_json_object(value)
 
 
 def _one_of(values: Iterable[str]) -> str:
     names = [f'"{value}"' for value in values]
     return f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def _one_line(text: str) -> str:
+    """A name safe to put in an error line. Control characters are not part of the name."""
+    return "".join(char if 32 <= ord(char) < 127 else "?" for char in text)
 
 
 def _show(value: object) -> str:

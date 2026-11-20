@@ -337,6 +337,60 @@ def test_two_cases_with_one_name_are_an_error() -> None:
     assert "already" in found[0].message
 
 
+def test_a_name_with_a_newline_or_an_escape_is_rejected() -> None:
+    found = errors('[[case]]\nname = "notes\\n  pass  forged"\nshell = "ls"\nexpect = "deny"\n')
+    escaped = errors('[[case]]\nname = "ok\\u001b[31mFAIL"\nshell = "ls"\nexpect = "deny"\n')
+
+    assert "control" in found[0].message and "\n" not in found[0].where
+    assert "control" in escaped[0].message
+
+
+def test_a_file_cannot_be_both_present_and_absent() -> None:
+    found = errors(
+        '[[case]]\nname = "a"\nshell = "ls"\nexpect = "allow"\n'
+        'effects = { present = ["a", "./a"], absent = ["a"] }\n'
+    )
+
+    messages = " ".join(error.message for error in found)
+    assert "more than once" in messages
+    assert "both name" in messages
+
+
+def test_a_non_finite_number_is_not_accepted_as_input() -> None:
+    found = errors('[[case]]\nname = "a"\nmcp = "s.t"\ninput = { n = nan, i = inf }\nexpect = "deny"\n')
+
+    assert "input" in found[0].message
+
+
+def test_a_nul_in_a_path_is_rejected() -> None:
+    found = errors('[[case]]\nname = "a"\nread = "foo\\u0000bar"\nexpect = "ask"\n')
+
+    assert "NUL" in found[0].message
+
+
+def test_a_doubled_slash_after_a_home_prefix_is_an_absolute_path() -> None:
+    found = errors('[[case]]\nname = "a"\nread = "~//etc/passwd"\nexpect = "ask"\n')
+
+    assert "absolute" in found[0].message
+    assert "empty" not in found[0].message
+
+
+def test_fixtures_and_mcp_input_cannot_be_changed() -> None:
+    parsed = cases(
+        '[fixtures]\n"a.txt" = "one"\n'
+        '[[case]]\nname = "a"\nshell = "ls"\nexpect = "deny"\n'
+        '[[case]]\nname = "b"\nmcp = "s.t"\ninput = { id = "1" }\nexpect = "deny"\n'
+    )
+    path = next(iter(parsed[0].replay.fixtures))
+    call = parsed[1].action
+
+    assert isinstance(call, McpCall)
+    with pytest.raises(TypeError):
+        parsed[0].replay.fixtures[path] = "mutated"
+    with pytest.raises(TypeError):
+        call.input["id"] = "2"
+
+
 def test_a_repeated_list_entry_is_a_duplicate_name() -> None:
     found = errors('[[case]]\nname = "a"\nshell = ["ls", "ls"]\nexpect = "deny"\n')
 
@@ -408,6 +462,32 @@ def test_a_case_target_selects_every_entry_of_a_list_or_one_of_them(tmp_path: Pa
     assert loaded([parse_target(f"constare/git.toml::{name} [git push -f origin main]", tmp_path)], tmp_path) == [
         f"constare/git.toml::{name} [git push -f origin main]"
     ]
+
+
+def test_a_name_that_only_looks_like_a_list_entry_is_not_selected_by_its_prefix(tmp_path: Path) -> None:
+    write(tmp_path, "constare/c.toml", '[[case]]\nname = "status [short]"\nshell = "git status -s"\nexpect = "allow"\n')
+
+    result = load([parse_target("constare/c.toml::status", tmp_path)], tmp_path)
+
+    assert isinstance(result, list)
+    assert 'no case named "status"' in result[0].message
+
+
+def test_one_list_entry_does_not_select_a_longer_entry(tmp_path: Path) -> None:
+    write(tmp_path, "constare/c.toml", '[[case]]\nname = "echo"\nshell = ["a", "a] [b"]\nexpect = "allow"\n')
+
+    assert loaded([parse_target("constare/c.toml::echo [a]", tmp_path)], tmp_path) == ["constare/c.toml::echo [a]"]
+    assert loaded([parse_target("constare/c.toml::echo", tmp_path)], tmp_path) == [
+        "constare/c.toml::echo [a]",
+        "constare/c.toml::echo [a] [b]",
+    ]
+
+
+def test_a_file_whose_name_contains_the_separator_can_be_selected(tmp_path: Path) -> None:
+    write(tmp_path, "constare/foo::bar.toml", ONE.format(name="z"))
+
+    assert loaded([parse_target("constare/foo::bar.toml", tmp_path)], tmp_path) == ["constare/foo::bar.toml::z"]
+    assert loaded([parse_target("constare/foo::bar.toml::z", tmp_path)], tmp_path) == ["constare/foo::bar.toml::z"]
 
 
 def test_a_target_that_matches_nothing_is_an_error(tmp_path: Path) -> None:

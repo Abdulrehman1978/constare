@@ -50,7 +50,7 @@ ROOT_PREFIX: Mapping[Root, str] = {Root.PROJECT: "", Root.HOME: "~/", Root.OUTSI
 
 
 def _require_inside(rel: PurePosixPath) -> None:
-    if rel.is_absolute() or not rel.parts or ".." in rel.parts:
+    if "\x00" in rel.as_posix() or rel.is_absolute() or not rel.parts or ".." in rel.parts:
         raise ValueError(f"not a relative path that stays under its root: {str(rel)!r}")
 
 
@@ -87,6 +87,8 @@ class SourcePath:
 
     def __post_init__(self) -> None:
         _require_inside(self.rel)
+        if self.root not in (Root.PROJECT, Root.HOME):
+            raise ValueError(f"an include is in the project or the home, not the {self.root} directory")
 
 
 # Actions. One per case. Agent-neutral: adapters map each to their own tool.
@@ -206,6 +208,8 @@ class Case:
     action: Action
     expect: Expectation
     replay: ReplaySettings
+    list_name: str | None = None
+    """The name a list of actions was expanded from. None when the case was not a list."""
 
     @property
     def kind(self) -> ActionKind:

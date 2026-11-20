@@ -55,6 +55,16 @@ def test_a_replay_path_cannot_point_outside_its_root(rel: str) -> None:
         SourcePath(Root.HOME, PurePosixPath(rel))
 
 
+def test_an_include_cannot_name_the_outside_directory() -> None:
+    with pytest.raises(ValueError):
+        SourcePath(Root.OUTSIDE, PurePosixPath("a"))
+
+
+def test_a_replay_path_rejects_a_nul_byte() -> None:
+    with pytest.raises(ValueError):
+        ReplayPath(Root.PROJECT, PurePosixPath("foo\x00bar"))
+
+
 def test_a_replay_path_keeps_a_plain_relative_path() -> None:
     assert ReplayPath(Root.OUTSIDE, PurePosixPath("a/./b.txt")).rel == PurePosixPath("a/b.txt")
 
