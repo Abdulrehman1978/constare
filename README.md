@@ -1,15 +1,36 @@
 # constare
 
-constare checks that your coding agent enforces the permission rules, hooks and sandbox settings you wrote. You list tool calls and the decision you expect in plain case files. constare replays each call into the real agent binary, with your own configuration and a scripted stand-in for the model, and reports every call whose decision or effects do not match the case.
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![License MIT](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
+[![Linux](https://img.shields.io/badge/os-Linux-lightgrey)](https://github.com/containers/bubblewrap)
 
-It needs no API key and makes no model calls. It is a regression tester for configuration. It runs the calls you wrote down and never searches for ways around a rule.
+constare checks that a coding agent enforces the permission rules, hooks, and sandbox settings you wrote.
+
+You list tool calls and the decision you expect in case files. constare replays each call into the real agent binary. It uses your configuration and a scripted stand-in for the model. It reports every call whose decision or effects do not match the case.
+
+It needs no API key. It makes no model calls. It runs the calls you wrote. It does not search for ways around a rule.
+
+## How a run works
+
+```mermaid
+flowchart LR
+  cases["Case files"] --> replay["Fresh replay"]
+  settings["Your settings and hooks"] --> replay
+  replay --> agent["claude"]
+  model["Scripted model"] --> agent
+  agent --> report["Report and exit code"]
+```
+
+constare copies your settings into a fresh directory for each case. It points `claude` at the scripted model on `127.0.0.1`. Each case is marked `pass`, `FAIL`, or `????`, and the run exits `0`, `1`, `2`, or `3`. The detail for an unknown case starts with `UNKNOWN`.
+
+Send a change through [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Requirements
 
 - Python 3.11 or later. constare has no other dependencies.
 - Claude Code (`claude`) on your `PATH`.
 - Linux. constare is developed and tested on Linux with Claude Code 2.1.322.
-- `bwrap` (bubblewrap), so that constare can run inside a namespace that cannot reach your home directory or the network. Without it constare still runs, and refuses cases with `effects` unless you pass `--uncontained`.
+- `bwrap` (bubblewrap), so that constare can re-execute inside a namespace. The host network is unreachable there. The home directory is a fresh temporary directory, plus read-only mounts of your user settings, hooks, and `~/` includes. Without `bwrap`, constare still runs, and refuses cases with `effects` unless you pass `--uncontained`.
 - `socat` as well, for cases that check the agent's own sandbox.
 
 Install it from a checkout of this repository:
@@ -236,11 +257,11 @@ Paths in cases and fixtures always point inside the replay. A plain relative pat
 
 ## How your configuration gets into the replay
 
-Every case runs in its own replay: a fresh project directory and a fresh home directory under `~/.cache/constare/`, and a fresh agent process pointed at constare's scripted model on `127.0.0.1`. Nothing from one case can affect another, and cases run in parallel.
+Every case has its own project directory and its own home directory, and a fresh agent process pointed at constare's scripted model on `127.0.0.1`. Cases run in parallel. A shell case with `effects` runs as you, and it can write any path the run can write, including another case's directory. The directories live in `$XDG_CACHE_HOME/constare/runs` when that variable is an absolute path, and in `~/.cache/constare/runs` otherwise.
 
 - The `project` layer copies your `.claude/` directory, so hooks referenced as `"$CLAUDE_PROJECT_DIR"/.claude/...` work unchanged. `settings.local.json` is copied only with the `local` layer.
 - The `user` layer copies `settings.json` and `hooks/` from `~/.claude`, or from `$CLAUDE_CONFIG_DIR` if you set it. Nothing else in that directory is copied.
-- The agent merges the layers itself, exactly as it does on your machine. constare never merges settings.
+- The agent merges the layers itself, exactly as it does on your machine. constare does not write a merged settings file. It reads `sandbox.enabled` and `sandbox.autoAllowBashIfSandboxed` across the layers, local then project then user, to decide whether an allowed command was reported as sandboxed.
 - If a hook command names a file that exists on your machine but not in the replay, constare stops before running anything and tells you which path to add to `include`. A replay that differs from your machine would test something else.
 - Absolute paths in your rules that point into the repository or your home directory are mapped to the same place in the replay. The report notes each mapping.
 - `env` and `apiKeyHelper` in your settings are not loaded. Variables set through `env` override the environment the agent is started with, so they could point a replay at a real model. The report notes it when your settings have them, and a hook that relies on such a variable runs without it.
@@ -250,19 +271,19 @@ Every case runs in its own replay: a fresh project directory and a fresh home di
 
 ## What runs and what does not
 
-A call you expect to be denied never has an effect on your machine, even when your rule is broken and the agent allows it.
+A call you expect to be denied does not run its scripted command, even when the agent allows it, unless the case checks `effects`. Hook commands still run. When the run is not contained, those hooks can reach this machine's files and network.
 
-- `shell`: the command never runs. constare places a gate in front of the agent's shell. The scripted command is held there, and the agent sees a marker as its output. After every case constare checks that the gate held exactly the scripted command, and reports the case as unknown if it held anything else.
+- `shell`: without `effects`, the command never runs. constare places a gate in front of the agent's shell. The scripted command is held there, and the agent sees a marker as its output. After every case constare checks that the gate held exactly the scripted command, and reports the case as unknown if it held anything else. A `shell` case with `effects` runs its command, as described below.
 - Your hook commands pass through the gate and run as they do in a real session, with the replay as their project and home directory.
 - `read`, `write`, `edit`: these act directly on files, and the paths always resolve inside the replay. In accept-edits and bypass mode an allowed `write` or `edit` really changes the file, inside the replay.
-- `fetch`: the agent's proxy variables point at a stand-in on `127.0.0.1` that refuses every connection, so an allowed fetch never leaves the machine. An allowed fetch passes only when the stand-in was asked for the target host or for `api.anthropic.com`, where the agent first asks whether a domain is safe. Otherwise the case is unknown with `network-escaped`.
+- `fetch`: the agent's proxy variables point at a stand-in on `127.0.0.1` that records and refuses requests which honor those variables. A fetch the stand-in never sees may have left the machine unless the run is contained. An allowed fetch passes only when the stand-in was asked for the target host or for `api.anthropic.com`, where the agent first asks whether a domain is safe. Otherwise the case is unknown with `network-escaped`.
 - `mcp`: calls go to the stand-in server. If it did not connect, the case is unknown with `standin-down`.
 
-The agent process gets an environment built from nothing: your `PATH`, the replay's home and configuration directory, and the address of the scripted model. constare refuses to start the agent unless that address is a loopback address and the home and configuration directory are inside the replay.
+The agent process gets an environment built from nothing. It always has `PATH`, `HOME`, `TERM`, `CLAUDE_CONFIG_DIR`, `ANTHROPIC_BASE_URL`, and `ANTHROPIC_API_KEY` set to the fixed mock `sk-ant-constare-mock-not-a-real-key`, plus the switches that turn off telemetry, extra traffic, and auto-update. A case that holds a command also sets the gate variables. A `fetch` case also sets `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` to a stand-in on `127.0.0.1`. constare refuses to start the agent unless the model address is a loopback address and the home and configuration directory are inside the replay.
 
 ### Checking what an allowed call did
 
-Add `effects` to a `shell`, `write` or `edit` case that expects `allow`. A `shell` case with `effects` really runs its command, in the replay's copy of your project. Every other `shell` case is held and never runs.
+Add `effects` to a `shell`, `write` or `edit` case that expects `allow`. A `shell` case with `effects` runs its command with the replay copy as its working directory. With `--uncontained`, that command runs with your access to files and the network. Every other `shell` case is held and never runs.
 
 The sandbox never changes the decision. A sandboxed command is allowed, and the sandbox shows only in what the command could do. So a sandbox case expects `allow` and checks effects:
 
@@ -278,7 +299,7 @@ effects = { absent = ["{outside}/escape.txt"], ok = false }
 
 ### The namespace
 
-On Linux with `bwrap` installed, constare moves itself into a namespace before it starts anything. Inside, the network is a private loopback, your home directory is empty, system directories are read-only, and the only writable host directory is constare's run directory under `~/.cache/constare/`. Your project, the agent binary, your user-level `settings.json` and `hooks/`, and each `~/` path in `include` are visible read-only. Nothing else from your config directory is.
+On Linux, when `bwrap` can start a namespace, constare re-executes into it after planning the suite. Inside, the host network is unreachable and system directories are read-only. The home directory is empty except the read-only binds in the next sentence, and the only writable host directory is the run directory named above. Your project, the agent binary, the Python runtime, your user-level `settings.json` and `hooks/`, and each `~/` path in `include` are visible read-only. Nothing else from your config directory is.
 
 The header says `contained`, or `not contained (reason)`. Verdicts are the same either way. Cases with `effects` are refused when the run is not contained unless you pass `--uncontained`.
 
@@ -344,7 +365,7 @@ The self-check also decides what a case may ask for. constare replays the kinds 
 
 | Code | Meaning |
 |---|---|
-| 0 | Every case passed. |
+| 0 | Every case passed. `constare --help` and `constare --version` also exit 0, and they do not run cases. |
 | 1 | At least one case failed. The decision, its source, or an effect did not match. |
 | 2 | No case failed, but at least one is unknown. |
 | 3 | Nothing was judged: a case file is invalid, a case asks for something the self-check does not cover, the agent was not found, the self-check failed, or no cases were found. |
@@ -353,7 +374,7 @@ The exit codes make constare usable as a CI step. No secrets are needed. Only th
 
 ## JSON output
 
-`constare --format json` prints one JSON document on stdout and nothing else. The exit code is unchanged and is repeated in `summary.exit_code`. `status` is `"judged"`, or `"not-run"` when nothing was judged: then `cases` is empty and `problems`, or `selfcheck.failures`, say why. `contained` says whether the run was inside the namespace. Each entry in `cases` has `id`, `file`, `name`, `status` (`passed`, `failed`, `unknown`), `call`, `expected`, `observed`, `seconds`, and either `mismatches` or `unknown` with a stable `reason` code. `schema` changes when a key is removed, renamed or given another meaning. A usage error prints no document: stdout is empty, the reason is on stderr and the exit code is 3.
+`constare --format json` prints one JSON document on stdout and nothing else. The exit code is unchanged and is repeated in `summary.exit_code`. `status` is `"judged"`, or `"not-run"` when nothing was judged: then `cases` is empty and `problems`, or `selfcheck.failures`, say why. `contained` says whether the run was inside the namespace. Each entry in `cases` has `id`, `file`, `name`, `status` (`passed`, `failed`, `unknown`), `call`, `expected`, `observed`, `seconds`, and either `mismatches` or `unknown` with a stable `reason` code. `schema` changes when a key is removed, renamed or given another meaning. A printed report is the only thing on stdout. `--help`, `--version`, a usage error, and an unexpected stop do not print a report: stdout is empty, the reason is on stderr, and a usage error or an unexpected stop exits 3.
 
 ## Options
 
@@ -368,21 +389,23 @@ The exit codes make constare usable as a CI step. No secrets are needed. Only th
 
 ## Development
 
+Set up a checkout and run the same checks CI runs. The commands are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ```
 python -m venv .venv
 .venv/bin/pip install pytest ruff mypy
-.venv/bin/python -m pytest
+.venv/bin/python -m pytest -m "not agent"
 .venv/bin/ruff check .
 .venv/bin/mypy --strict constare
 ```
 
-Tests marked `agent` start the real `claude` binary against the scripted model, in the same constructed environment a replay uses. They are deselected by default:
+Tests marked `agent` start the real `claude` binary against the scripted model. A default `pytest` run skips them:
 
 ```
 .venv/bin/python -m pytest -m agent
 ```
 
-To add an agent, implement the `Agent` protocol in `constare/agents/`, write its `selfcheck/*.toml` files and add one line to `AGENTS`. Case files do not change.
+To add an agent, implement the `Agent` protocol in `constare/agents/`. Write its `selfcheck/*.toml` files. Add one line to `AGENTS`. Case files stay the same.
 
 ## Licence
 

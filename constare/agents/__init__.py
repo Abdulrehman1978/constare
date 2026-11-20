@@ -53,8 +53,8 @@ class Agent(Protocol):
         """What a replay reads from this machine outside the project and the includes.
 
         The binary as PATH names it, and the files of the user layer. The
-        namespace shows these and nothing else of the developer's home, so
-        whatever sits next to them stays hidden.
+        namespace also shows the project, the Python runtime and the home
+        includes, and nothing else under the home.
         """
         ...
 

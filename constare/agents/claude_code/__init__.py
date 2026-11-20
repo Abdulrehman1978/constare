@@ -79,7 +79,7 @@ class ClaudeCode:
         return (*binary, user / _config.USER_SETTINGS, user / _config.USER_HOOKS_DIR)
 
     def probe(self, ws: Workspace) -> AgentInfo | Problem:
-        """`claude --version` through _process.launch, so even this never sees the real config."""
+        """`claude -p <prompt> --output-format stream-json --verbose --version`, through _process.launch."""
         found = shutil.which(BINARY, path=self._host.path)
         if found is None:
             return Problem(self.id, f"the {BINARY} binary was not found on PATH")

@@ -3,7 +3,10 @@
 Layers merge inside the replay exactly as on the developer's machine,
 because the replay holds the same files in the same places: project
 `.claude/settings.json`, local `.claude/settings.local.json`, user
-`$CLAUDE_CONFIG_DIR/settings.json`. constare never merges settings itself.
+`$CLAUDE_CONFIG_DIR/settings.json`. constare does not write a merged settings
+file. It reads `sandbox.enabled` and `sandbox.autoAllowBashIfSandboxed`
+across those layers, local then project then user, to decide whether an
+allowed command was reported as sandboxed.
 """
 
 from __future__ import annotations

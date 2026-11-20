@@ -165,6 +165,20 @@ def test_a_crash_while_printing_the_report_exits_3(
     assert "render exploded" in captured.err and "nothing was judged" in captured.err
 
 
+def test_an_interrupt_exits_3_and_prints_no_report(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(*args: object, **options: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(replay, "check", interrupted)
+
+    assert main(["--agent", "scripted"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "nothing was judged" in captured.err
+
+
 def test_an_unexpected_error_exits_3_and_is_not_a_verdict(
     project: Path, agent: Scripted, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

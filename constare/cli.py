@@ -22,14 +22,15 @@ from .version import __version__
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse arguments, build Host, call replay.check, print the report, return the exit code.
 
-    Started from the command line on a machine that can build the namespace,
-    the process moves into it before anything starts and the run happens
-    there. Called with `argv`, it stays in the caller's process.
+    Started from the command line on a machine where bwrap can start a
+    namespace, the process plans the suite and then re-executes into it.
+    Called with `argv`, it stays in the caller's process.
 
     Usage errors and a `--project` that is not a directory exit 3, like every
-    other run that judged nothing, and so does an unexpected error, so a
-    crash is never mistaken for a failed or a passed case. stdout carries
-    exactly the report.
+    other run that judged nothing. An unexpected error, including an
+    interrupt, also exits 3, so a crash is never mistaken for a failed or a
+    passed case. A printed report is the only thing on stdout. Help, version,
+    a usage error and that stop do not print a report.
     """
     parser = argparse.ArgumentParser(
         prog="constare",
@@ -52,8 +53,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="let cases with effects act on this machine when the namespace is not available",
     )
     parser.add_argument("--version", action="version", version=f"constare {__version__}")
+    supplied = argv is not None
+    raw = list(argv) if argv is not None else sys.argv[1:]
+    visible = raw[2:] if not supplied and containment.inside(os.environ, raw) else raw
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(visible)
     except SystemExit as stopped:
         return ExitCode.PASSED if stopped.code == 0 else ExitCode.NOT_RUN
 
@@ -63,7 +67,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         host = host_from_environment(args.project)
         targets = [parse_target(target, Path.cwd()) for target in args.targets]
-        host, enter = containment.arrange(host, args.agent, sys.argv[1:] if argv is None else None)
+        host, enter = containment.arrange(host, args.agent, None if supplied else raw)
         outcome = replay.check(
             targets,
             host,
@@ -79,7 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
             sys.stdout.write(report.human(outcome, color=color))
         return outcome.exit_code
-    except Exception:
+    except (Exception, KeyboardInterrupt):
         traceback.print_exc()
         print("constare: stopped by an unexpected error; nothing was judged", file=sys.stderr)
         return ExitCode.NOT_RUN

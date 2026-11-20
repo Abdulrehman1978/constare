@@ -113,9 +113,13 @@ def machine(tmp_path: Path) -> Host:
 
 
 def test_a_process_is_inside_only_when_the_namespace_set_its_flag() -> None:
-    assert containment.inside({"CONSTARE_CONTAINED": "1"})
-    assert not containment.inside({})
-    assert not containment.inside({"CONSTARE_CONTAINED": "0", "CONSTARE_DEV_NAMESPACE": "1"})
+    nonce = "a" * containment.NONCE_LENGTH
+    mark = [containment.NAMESPACE_MARK, nonce]
+
+    assert containment.inside({"CONSTARE_CONTAINED": nonce}, mark)
+    assert not containment.inside({}, mark)
+    assert not containment.inside({"CONSTARE_CONTAINED": nonce}, [])
+    assert not containment.inside({"CONSTARE_CONTAINED": "1"}, [containment.NAMESPACE_MARK, "1"])
 
 
 def test_a_machine_that_is_not_linux_cannot_contain_a_run(tmp_path: Path) -> None:
@@ -151,11 +155,21 @@ def test_only_the_runs_directory_is_writable_and_system_or_missing_paths_are_not
 
 
 def test_a_run_started_inside_the_namespace_is_contained_with_nothing_left_to_enter(machine: Host) -> None:
-    inside = Host(machine.project, machine.home, {**machine.env, "CONSTARE_CONTAINED": "1"}, machine.path)
+    nonce = "b" * containment.NONCE_LENGTH
+    inside = Host(machine.project, machine.home, {**machine.env, "CONSTARE_CONTAINED": nonce}, machine.path)
 
-    arranged, enter = containment.arrange(inside, "claude-code", [])
+    arranged, enter = containment.arrange(inside, "claude-code", [containment.NAMESPACE_MARK, nonce])
 
     assert arranged.contained == CONTAINED and arranged.contained
+    assert enter is None
+
+
+def test_a_caller_supplied_contained_flag_does_not_make_the_run_contained(machine: Host) -> None:
+    spoofed = Host(machine.project, machine.home, {**machine.env, "CONSTARE_CONTAINED": "1"}, "/nonexistent")
+
+    arranged, enter = containment.arrange(spoofed, "claude-code", [])
+
+    assert arranged.contained == Containment("bwrap not found") and not arranged.contained
     assert enter is None
 
 
@@ -232,13 +246,13 @@ def test_the_namespace_environment_is_built_from_nothing(machine: Host, tmp_path
     }
     made = Host(machine.project, machine.home, caller, "/usr/bin:/bin")
 
-    env = containment.environment(made)
+    env = containment.environment(made, "c" * containment.NONCE_LENGTH)
     line = containment.command(Path("/usr/bin/bwrap"), (), env, made.home, made.project, ["true"])
 
     assert env == {
         "PATH": "/usr/bin:/bin",
         "HOME": str(machine.home),
-        "CONSTARE_CONTAINED": "1",
+        "CONSTARE_CONTAINED": "c" * containment.NONCE_LENGTH,
         "PYTHONPATH": str(Path(containment.__file__).parent.parent),
         "XDG_CACHE_HOME": str(tmp_path / "cache"),
         "NO_COLOR": "1",
@@ -261,7 +275,8 @@ def test_from_inside_the_home_is_empty_the_network_is_private_and_only_the_runs_
         runs,
         [*containment.runtime(), machine.home / ".claude" / "settings.json", machine.home / ".claude" / "hooks"],
     )
-    env = containment.environment(Host(machine.project, machine.home, {"SECRET": "x"}, os.environ["PATH"]))
+    nonce = "d" * containment.NONCE_LENGTH
+    env = containment.environment(Host(machine.project, machine.home, {"SECRET": "x"}, os.environ["PATH"]), nonce)
 
     with socket.create_server(("127.0.0.1", 0)) as listener:
         port = listener.getsockname()[1]
@@ -276,7 +291,7 @@ def test_from_inside_the_home_is_empty_the_network_is_private_and_only_the_runs_
     assert set(seen.pop("env")) - made_inside == {"CONSTARE_CONTAINED", "HOME", "PATH", "PYTHONPATH"}
     assert seen == {
         "home": [".claude/hooks/guard.sh", ".claude/settings.json"],
-        "flag": "1",
+        "flag": nonce,
         "outer_loopback": False,
         "project": ["README.md"],
         "writes_project": False,
@@ -398,9 +413,11 @@ def test_inside_the_namespace_a_case_with_effects_runs_and_the_header_says_conta
     monkeypatch.chdir(project)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("CONSTARE_CONTAINED", "1")
+    nonce = "e" * containment.NONCE_LENGTH
+    monkeypatch.setenv("CONSTARE_CONTAINED", nonce)
+    monkeypatch.setattr(sys, "argv", ["constare", containment.NAMESPACE_MARK, nonce, "--agent", "scripted"])
 
-    assert main(["--agent", "scripted"]) == 0
+    assert main() == 0
     assert "scripted 1.2.3 · contained · self-check passed (4 probes)" in capsys.readouterr().out
 
 

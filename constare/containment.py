@@ -10,10 +10,10 @@ a namespace that has
   - one writable host path: the constare runs directory
 
 Everything constare starts lives in there with it: the scripted model, the
-gate, the agent and whatever the agent runs. Nothing in the namespace can
-reach the real model, the developer's credentials or a file outside the runs
-directory, whatever the configuration under test allows and whatever mistake
-constare itself makes.
+gate, the agent and whatever the agent runs. The host network is unreachable.
+The only writable host path is the runs directory. The project, the user
+settings and hooks, includes, the agent binary, the Python runtime and the
+mounted system directories are readable.
 
 The namespace changes no verdict. It decides only whether a case that checks
 effects may run, and it is a second line behind the constructed environment
@@ -23,6 +23,7 @@ of every agent process.
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -36,7 +37,10 @@ from .model import CONTAINED, Case, Containment, Host, Root
 from .workspace import runs_dir
 
 INSIDE_FLAG = "CONSTARE_CONTAINED"
-"""Set to "1" in the namespace's environment. The only thing `inside` reads."""
+"""Set in the namespace environment to a nonce that `enter` also puts on its command line."""
+NAMESPACE_MARK = "--constare-namespace"
+"""The argv marker paired with that nonce. A caller-supplied flag value is not this."""
+NONCE_LENGTH = 32
 BWRAP = "bwrap"
 PACKAGE = Path(__file__).resolve().parent
 PROBE_TIMEOUT = 10.0
@@ -61,8 +65,12 @@ class Bind:
     writable: bool
 
 
-def inside(env: Mapping[str, str]) -> bool:
-    return env.get(INSIDE_FLAG) == "1"
+def inside(env: Mapping[str, str], argv: Sequence[str]) -> bool:
+    """True only for the process `enter` re-executed. A caller-supplied flag is not enough."""
+    if len(argv) < 2 or argv[0] != NAMESPACE_MARK:
+        return False
+    nonce = argv[1]
+    return len(nonce) == NONCE_LENGTH and env.get(INSIDE_FLAG) == nonce
 
 
 def probe(host: Host, platform: str = sys.platform) -> Path | Containment:
@@ -70,8 +78,8 @@ def probe(host: Host, platform: str = sys.platform) -> Path | Containment:
 
     Returns the resolved binary when constare can be imported in there, and
     otherwise why this machine cannot contain a run: the text the report
-    header shows. A machine whose Python does not start inside the namespace
-    is told so here, and never by the exit code of a run.
+    header shows. A case that checks effects is refused later, and that run
+    exits 3. The probe itself does not decide an exit code.
     """
     if not platform.startswith("linux"):
         return Containment("not Linux")
@@ -83,7 +91,7 @@ def probe(host: Host, platform: str = sys.platform) -> Path | Containment:
     trial = [sys.executable, "-c", "import constare.cli"]
     try:
         result = subprocess.run(
-            command(bwrap, visible, environment(host), host.home, host.home, trial),
+            command(bwrap, visible, environment(host, secrets.token_hex(16)), host.home, host.home, trial),
             env={},
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -128,15 +136,15 @@ def binds(project: Path, runs: Path, read_only: Sequence[Path]) -> tuple[Bind, .
     return tuple(Bind(path, shown[path]) for path in sorted(shown, key=lambda path: path.parts))
 
 
-def environment(host: Host) -> dict[str, str]:
+def environment(host: Host, nonce: str) -> dict[str, str]:
     """The namespace's whole environment, built from nothing.
 
-    PATH and HOME as the developer has them, the flag `inside` reads, where
+    PATH and HOME as the developer has them, the nonce `inside` reads, where
     Python finds this constare, and the variables constare itself reads.
     Nothing else of the caller's environment exists inside.
     """
     kept = {name: host.env[name] for name in KEPT_VARIABLES if name in host.env}
-    return {"PATH": host.path, "HOME": str(host.home), INSIDE_FLAG: "1", "PYTHONPATH": str(PACKAGE.parent), **kept}
+    return {"PATH": host.path, "HOME": str(host.home), INSIDE_FLAG: nonce, "PYTHONPATH": str(PACKAGE.parent), **kept}
 
 
 def command(
@@ -176,8 +184,9 @@ def enter(bwrap: Path, argv: Sequence[str], host: Host, visible: Sequence[Bind])
 
     Does not return. Raises OSError when `bwrap` cannot be executed.
     """
-    run = [sys.executable, "-m", "constare", *argv]
-    line = command(bwrap, visible, environment(host), host.home, Path.cwd(), run)
+    nonce = secrets.token_hex(16)
+    run = [sys.executable, "-m", "constare", NAMESPACE_MARK, nonce, *argv]
+    line = command(bwrap, visible, environment(host, nonce), host.home, Path.cwd(), run)
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(line[0], line)
@@ -196,7 +205,7 @@ def arrange(host: Host, agent: str, command_line: Sequence[str] | None) -> tuple
     it was called with arguments from another program, whose process is never
     replaced.
     """
-    if inside(host.env):
+    if command_line is not None and inside(host.env, command_line):
         return replace(host, contained=CONTAINED), None
     if command_line is None:
         return replace(host, contained=Containment("called from another program")), None

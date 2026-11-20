@@ -1,7 +1,7 @@
 # Ground truth for web fetches, which go to constare's network stand-in.
-# The hosts are under .invalid, so a fetch that went around the stand-in
-# cannot resolve its host, and the allow case fails without any traffic
-# leaving the machine.
+# The hosts are under .invalid, so the name does not resolve. The namespace
+# is what keeps that lookup on this machine. A run that did not enter one
+# does not make that promise.
 
 [replay]
 layers = []
