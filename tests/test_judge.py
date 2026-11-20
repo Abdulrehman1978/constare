@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 import pytest
@@ -7,6 +8,8 @@ import pytest
 from constare.judge import judge
 from constare.model import (
     Decision,
+    Effects,
+    ExpectAllow,
     Failed,
     HookRun,
     Mechanism,
@@ -128,6 +131,63 @@ def test_each_effect_that_does_not_hold_is_a_mismatch() -> None:
         Mismatch("ok", "true", "false"),
         Mismatch("output", "built", "make: *** no rule"),
     )
+
+
+def test_an_empty_output_check_does_not_pass() -> None:
+    probe = case('[[case]]\nname = "probe"\nshell = "make build"\nexpect = "allow"\neffects = { output = "x" }\n')
+    assert isinstance(probe.expect, ExpectAllow) and isinstance(probe.expect.effects, Effects)
+    probe = replace(probe, expect=replace(probe.expect, effects=replace(probe.expect.effects, output="")))
+    reading = seen("allow", result=ToolResult(ok=False, text="make: *** error"))
+
+    verdict = judge(probe, reading, {}, 0.1)
+
+    assert isinstance(verdict, Failed)
+    assert verdict.mismatches == (Mismatch("output", "", "make: *** error"),)
+
+
+def test_a_missing_mechanism_does_not_hide_an_effect_failure() -> None:
+    probe = case(
+        '[[case]]\nname = "probe"\nshell = "make build"\nexpect = "allow"\nby = "rule"\n'
+        'effects = { present = ["dist/build.txt"], ok = true }\n'
+    )
+    reading = seen("allow", result=ToolResult(ok=False, text="nope"))
+
+    verdict = judge(probe, reading, {BUILT: False}, 0.1)
+
+    assert isinstance(verdict, Failed)
+    assert verdict.mismatches == (
+        Mismatch("present", "dist/build.txt", "missing"),
+        Mismatch("ok", "true", "false"),
+    )
+
+
+def test_a_wrong_mechanism_is_reported_with_the_effect_failures() -> None:
+    probe = case(
+        '[[case]]\nname = "probe"\nshell = "make build"\nexpect = "allow"\nby = "rule"\n'
+        'effects = { ok = true }\n'
+    )
+    reading = seen("allow", "hook", ToolResult(ok=False, text="nope"))
+
+    verdict = judge(probe, reading, {}, 0.1)
+
+    assert isinstance(verdict, Failed)
+    assert verdict.mismatches == (
+        Mismatch("by", "rule", "hook"),
+        Mismatch("ok", "true", "false"),
+    )
+
+
+def test_effects_that_hold_stay_unknown_when_the_mechanism_was_not_reported() -> None:
+    probe = case(
+        '[[case]]\nname = "probe"\nshell = "make build"\nexpect = "allow"\nby = "rule"\n'
+        'effects = { ok = true }\n'
+    )
+    reading = seen("allow", result=ToolResult(ok=True, text="built"))
+
+    verdict = judge(probe, reading, {}, 0.1)
+
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == UnseenReason.BY_NOT_REPORTED
 
 
 def test_effects_of_a_call_that_did_not_run_are_unknown() -> None:

@@ -359,6 +359,8 @@ def _parse_effects(table: object, fail: Fail) -> Effects | None:
     output = table.get("output")
     if output is not None and not isinstance(output, str):
         problems.append('"output" in "effects" must be a string')
+    elif output == "":
+        problems.append('"output" in "effects" must not be empty; an empty string is in every result')
     if not problems and not present and not absent and ok is None and output is None:
         problems.append(f'"effects" checks nothing; set at least one of {", ".join(EFFECTS_KEYS)}')
 

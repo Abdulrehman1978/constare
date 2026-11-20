@@ -149,6 +149,22 @@ def test_asking_for_help_or_the_version_exits_0(argument: str, capsys: pytest.Ca
     assert "constare" in capsys.readouterr().out
 
 
+def test_a_crash_while_printing_the_report_exits_3(
+    project: Path, agent: Scripted, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(project, "constare/a.toml", one("listing is allowed", 'shell = "ls"\nexpect = "allow"'))
+
+    def explode(*args: object, **options: object) -> str:
+        raise RuntimeError("render exploded")
+
+    monkeypatch.setattr("constare.cli.report.human", explode)
+
+    assert main(["--agent", "scripted"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "render exploded" in captured.err and "nothing was judged" in captured.err
+
+
 def test_an_unexpected_error_exits_3_and_is_not_a_verdict(
     project: Path, agent: Scripted, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,8 @@ from constare import check
 from constare.agents import AGENTS, capabilities
 from constare.casefile import parse_target
 from constare.model import (
+    CONTAINED,
+    Case,
     Decision,
     ExitCode,
     Failed,
@@ -20,15 +23,17 @@ from constare.model import (
     NotRun,
     Passed,
     Problem,
+    Reading,
     Report,
     Seen,
+    ToolResult,
     Unknown,
     Unseen,
     UnseenReason,
 )
-from constare.replay import select_probes
+from constare.replay import plan, select_probes
 
-from .scripted import SELFCHECK, Scripted
+from .scripted import SELFCHECK, Scripted, answer
 from .support import cases, host, write
 
 
@@ -300,3 +305,110 @@ def test_probe_files_are_selected_whole_by_what_the_suite_uses() -> None:
     suite = cases(one("mine", 'read = "x"\nexpect = "deny"'))
 
     assert [probe.name for probe in select_probes((*shell_probes, *edit_probes), suite)] == ["p1", "p2"]
+
+
+def test_a_kind_covered_only_with_effects_is_not_described_as_having_them(tmp_path: Path) -> None:
+    probes = cases(
+        one("p", 'shell = "make"\nexpect = "allow"\neffects = { ok = true }'), "selfcheck/effects.toml"
+    )
+    suite = cases(one("mine", 'shell = "ls"\nexpect = "allow"'))
+
+    (problem,) = plan(suite, capabilities(probes), host(tmp_path))
+
+    assert "without effects" in problem.text
+    assert "with effects" not in problem.text
+
+
+def test_the_file_that_covers_a_claimed_mechanism_is_selected_with_its_probes() -> None:
+    shell_probes = cases(one("p1", 'shell = "ls"\nexpect = "allow"\nby = "rule"'), "selfcheck/core.toml")
+    sandbox_probes = cases(
+        one("sand", 'shell = "ls"\nexpect = "allow"\nby = "sandbox"\neffects = { ok = true }'),
+        "selfcheck/sandbox.toml",
+    )
+    suite = cases(one("mine", 'shell = "ls"\nexpect = "allow"\nby = "sandbox"'))
+
+    assert [probe.name for probe in select_probes((*shell_probes, *sandbox_probes), suite)] == ["p1", "sand"]
+
+
+def test_an_effects_probe_pulled_in_with_its_file_does_not_run_outside_the_namespace(
+    machine: Host, agent: Scripted, tmp_path: Path
+) -> None:
+    write(
+        tmp_path,
+        "selfcheck/core.toml",
+        SELFCHECK + one("lands", 'shell = "make"\nexpect = "allow"\neffects = { ok = true }'),
+    )
+    write(machine.project, "constare/a.toml", one("mine", 'shell = "ls"\nexpect = "allow"'))
+
+    outcome = check([], machine, agent="scripted")
+
+    assert isinstance(outcome, Report)
+    assert "selfcheck/core.toml::lands" not in agent.replayed
+    assert "constare/a.toml::mine" in agent.replayed
+
+
+def test_a_mechanism_whose_probes_check_effects_is_not_judged_outside_the_namespace(
+    machine: Host, agent: Scripted, tmp_path: Path
+) -> None:
+    write(
+        tmp_path,
+        "selfcheck/sandbox.toml",
+        one("sand", 'shell = "ls"\nexpect = "allow"\nby = "sandbox"\neffects = { ok = true }'),
+    )
+    write(machine.project, "constare/a.toml", one("mine", 'shell = "ls"\nexpect = "allow"\nby = "sandbox"'))
+
+    outcome = check([], machine, agent="scripted")
+
+    assert isinstance(outcome, NotRun)
+    assert outcome.problems[0].where == "constare/a.toml::mine"
+    assert "namespace" in outcome.problems[0].text
+    assert agent.replayed == []
+
+
+def test_those_probes_run_before_the_case_is_judged_when_the_namespace_is_in_use(
+    machine: Host, agent: Scripted, tmp_path: Path
+) -> None:
+    write(
+        tmp_path,
+        "selfcheck/sandbox.toml",
+        one("sand", 'shell = "ls"\nexpect = "allow"\nby = "sandbox"\neffects = { ok = true }'),
+    )
+    write(machine.project, "constare/a.toml", one("mine", 'shell = "ls"\nexpect = "allow"\nby = "sandbox"'))
+
+    def allow_sandboxed(case: Case) -> Reading:
+        if case.name == "sand":
+            return Seen(Decision.ALLOW, Mechanism.SANDBOX, None, (), ToolResult(ok=True, text="ok"))
+        return answer(case)
+
+    agent.answer = allow_sandboxed
+    outcome = check([], replace(machine, contained=CONTAINED), agent="scripted")
+
+    assert isinstance(outcome, Report)
+    sand, mine = "selfcheck/sandbox.toml::sand", "constare/a.toml::mine"
+    assert sand in agent.replayed and mine in agent.replayed
+    assert agent.replayed.index(sand) < agent.replayed.index(mine)
+
+
+def test_a_probe_failure_keeps_the_directory_it_names(machine: Host, agent: Scripted) -> None:
+    write(machine.project, "constare/a.toml", one("a", 'shell = "ls"\nexpect = "allow"'))
+    agent.info = Problem("scripted", "the binary was not found on PATH")
+
+    outcome = check([], machine, agent="scripted", keep=True)
+
+    assert isinstance(outcome, NotRun)
+    assert outcome.kept is not None and outcome.kept.is_dir()
+    assert not (outcome.kept / ".lock").exists()
+
+
+def test_an_include_that_cannot_be_read_is_refused(machine: Host, agent: Scripted) -> None:
+    secret = write(machine.project, "secret.txt", "nope", mode=0)
+    text = '[replay]\ninclude = ["secret.txt"]\n' + one("a", 'shell = "ls"\nexpect = "allow"')
+    write(machine.project, "constare/a.toml", text)
+
+    try:
+        problems = not_run(check([], machine, agent="scripted"))
+    finally:
+        secret.chmod(0o600)
+
+    assert problems == [("constare/a.toml: [replay].include", '"secret.txt" cannot be read')]
+    assert agent.replayed == []

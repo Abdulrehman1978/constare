@@ -83,7 +83,10 @@ def check(
     if isinstance(probes, list):
         return not_run(*probes)
     cases, probes = in_configured_modes(adapter, cases), in_configured_modes(adapter, probes)
+    selected = select_probes(probes, cases)
+    runnable = tuple(probe for probe in selected if not _acts_outside(probe, host, allow_uncontained))
     problems = plan(cases, capabilities(probes), host, allow_uncontained)
+    problems += _claims_whose_probes_cannot_run(cases, probes, runnable, host, allow_uncontained)
     notes: list[Note] = []
     for _, group in groupby(cases, key=lambda case: case.file):
         using = list(group)
@@ -100,8 +103,8 @@ def check(
         kept = runs.directory if keep else None
         info = adapter.probe(runs.new("probe"))
         if isinstance(info, Problem):
-            return not_run(info)
-        selfcheck = run_selfcheck(adapter, info, select_probes(probes, cases), host, runs, workers)
+            return NotRun(__version__, None, host.project, (info,), None, kept)
+        selfcheck = run_selfcheck(adapter, info, runnable, host, runs, workers)
         if not selfcheck.passed:
             return NotRun(__version__, info, host.project, (), selfcheck, kept)
         verdicts = run(adapter, info, cases, host, runs, workers)
@@ -164,8 +167,9 @@ def plan(cases: Sequence[Case], caps: Capabilities, host: Host, allow_uncontaine
         if case.kind not in kinds:
             problems.append(Problem(case.id, f'"{case.kind}" cases cannot be replayed: no self-check covers them'))
         elif (case.kind, case.checks_effects) not in caps.kinds:
+            which = "with effects" if case.checks_effects else "without effects"
             problems.append(
-                Problem(case.id, f'"{case.kind}" cases with effects cannot be replayed: no self-check covers them')
+                Problem(case.id, f'"{case.kind}" cases {which} cannot be replayed: no self-check covers them')
             )
         elif case.checks_effects and not host.contained and not allow_uncontained:
             problems.append(
@@ -203,10 +207,20 @@ def plan(cases: Sequence[Case], caps: Capabilities, host: Host, allow_uncontaine
     for file, group in groupby(cases, key=lambda case: case.file):
         for include in next(group).replay.include:
             source = (host.home if include.root is Root.HOME else host.project) / include.rel
+            shown = ("~/" if include.root is Root.HOME else "") + include.rel.as_posix()
             if not source.exists():
-                shown = ("~/" if include.root is Root.HOME else "") + include.rel.as_posix()
                 problems.append(Problem(f"{file}: [replay].include", f'"{shown}" does not exist'))
+            elif not _readable(source):
+                problems.append(Problem(f"{file}: [replay].include", f'"{shown}" cannot be read'))
     return problems
+
+
+def _readable(source: os.PathLike[str] | str) -> bool:
+    """True when furnish will be able to copy this include. A mode of 000 exists and is not readable."""
+    path = os.fspath(source)
+    if os.path.isdir(path):
+        return os.access(path, os.R_OK | os.X_OK)
+    return os.access(path, os.R_OK)
 
 
 def select_probes(probes: Sequence[Case], cases: Sequence[Case]) -> list[Case]:
@@ -214,11 +228,58 @@ def select_probes(probes: Sequence[Case], cases: Sequence[Case]) -> list[Case]:
 
     A probe file is selected when one of its cases shares (kind, checks
     effects, mode) with some user case. Selection is by whole file, so a
-    file's positive and negative probes always run together.
+    file's positive and negative probes always run together. A file is also
+    selected when it is what covers a (decision, by) pair the suite asserts
+    and the files already selected do not.
     """
     needed = {_replay_of(case) for case in cases}
     files = {probe.file for probe in probes if _replay_of(probe) in needed}
+    claimed = {(case.expect.decision, case.expect.by) for case in cases if case.expect.by is not None}
+    covered = {
+        (probe.expect.decision, probe.expect.by)
+        for probe in probes
+        if probe.file in files and probe.expect.by is not None
+    }
+    files |= {
+        probe.file
+        for probe in probes
+        if probe.expect.by is not None and (probe.expect.decision, probe.expect.by) in claimed - covered
+    }
     return [probe for probe in probes if probe.file in files]
+
+
+def _acts_outside(case: Case, host: Host, allow_uncontained: bool) -> bool:
+    """An effects probe would really act, and this run has no namespace to hold that in."""
+    return case.checks_effects and not host.contained and not allow_uncontained
+
+
+def _claims_whose_probes_cannot_run(
+    cases: Sequence[Case],
+    probes: Sequence[Case],
+    runnable: Sequence[Case],
+    host: Host,
+    allow_uncontained: bool,
+) -> list[Problem]:
+    """A (decision, by) the corpus covers only with effects probes that this run must not start."""
+    covered = capabilities(tuple(probes)).observable
+    running = capabilities(tuple(runnable)).observable
+    reason = host.contained.reason or "the namespace is not in use"
+    problems: list[Problem] = []
+    for case in cases:
+        by = case.expect.by
+        if by is None or _acts_outside(case, host, allow_uncontained):
+            continue
+        pair = (case.expect.decision, by)
+        if pair in covered and pair not in running:
+            problems.append(
+                Problem(
+                    case.id,
+                    f'"{case.expect.decision}" by "{by}" cannot be reported unless its self-check runs, '
+                    "and that self-check checks effects; that needs the namespace, which is not in use "
+                    f"({reason}), or --uncontained",
+                )
+            )
+    return problems
 
 
 def _replay_of(case: Case) -> tuple[ActionKind, bool, str]:

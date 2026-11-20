@@ -73,16 +73,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_uncontained=args.uncontained,
             enter=enter,
         )
+        if args.format == "json":
+            sys.stdout.write(report.machine(outcome))
+        else:
+            color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+            sys.stdout.write(report.human(outcome, color=color))
+        return outcome.exit_code
     except Exception:
         traceback.print_exc()
         print("constare: stopped by an unexpected error; nothing was judged", file=sys.stderr)
         return ExitCode.NOT_RUN
-    if args.format == "json":
-        sys.stdout.write(report.machine(outcome))
-        return outcome.exit_code
-    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
-    sys.stdout.write(report.human(outcome, color=color))
-    return outcome.exit_code
 
 
 def host_from_environment(project: Path | None) -> Host:

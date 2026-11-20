@@ -266,6 +266,7 @@ def case(body: str) -> str:
         (case('mcp = "tracker"\nexpect = "deny"'), 'case 1 ("probe")', "server.tool"),
         (case('mcp = "t.x"\ninput = { when = 2024-01-01 }\nexpect = "deny"'), 'case 1 ("probe")', '"input"'),
         (case('fetch = "pastebin.com"\nexpect = "deny"'), 'case 1 ("probe")', "http"),
+        (case('shell = "ls"\nexpect = "allow"\neffects = { output = "" }'), 'case 1 ("probe")', "empty"),
         (case('shell = "ls"\nexpect = "deny"\neffects = { ok = false }'), 'case 1 ("probe")', '"effects"'),
         (case('read = "a.txt"\nexpect = "allow"\neffects = { ok = true }'), 'case 1 ("probe")', '"effects"'),
         (case('shell = "ls"\nexpect = "allow"\neffects = {}'), 'case 1 ("probe")', '"effects"'),
