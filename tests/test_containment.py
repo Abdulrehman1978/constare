@@ -244,6 +244,8 @@ def test_the_namespace_environment_is_built_from_nothing(machine: Host, tmp_path
         "NO_COLOR": "1",
     }
     assert "--clearenv" in line
+    assert "--unshare-net" in line
+    assert "--ro-bind" in line
     assert not any("sk-ant-real" in word or "api.example.com" in word or "ssh" in word for word in line)
 
 

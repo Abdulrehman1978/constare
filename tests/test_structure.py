@@ -23,6 +23,15 @@ PROCESS_MODULES = {"subprocess", "multiprocessing", "pty", "asyncio.subprocess"}
 PROCESS_OS_NAMES = ("system", "popen", "exec", "spawn", "posix_spawn", "fork", "startfile")
 ENVIRONMENT_OS_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
 ENVIRONMENT_CALLS = {"expanduser", "expandvars", "home", "gettempdir", "getuser"}
+DYNAMIC_CALLS = {"__import__", "eval", "exec"}
+AGENT_TEST_MODULES = {
+    "test_agent_claude_code.py",
+    "test_agent_contained.py",
+    "test_agent_effects.py",
+    "test_agent_launch.py",
+    "test_agent_modes.py",
+    "test_agent_standins.py",
+}
 
 
 def imported(tree: ast.Module) -> Iterator[tuple[str, str | None]]:
@@ -46,10 +55,48 @@ def os_names(tree: ast.Module) -> Iterator[str]:
             yield name
 
 
+def dynamic_calls(tree: ast.Module) -> list[str]:
+    """Calls that can import or run code without a normal import statement."""
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id in DYNAMIC_CALLS:
+            found.append(node.func.id)
+        elif isinstance(node.func, ast.Attribute) and node.func.attr == "import_module":
+            found.append("importlib.import_module")
+    return found
+
+
+def looked_up(tree: ast.Module, names: set[str]) -> list[str]:
+    """`getattr` or `setattr` of a forbidden `os` attribute, when the name is a literal."""
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or len(node.args) < 2:
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id in {"getattr", "setattr"}:
+            called = node.func.id
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in {"getattr", "setattr"}:
+            called = node.func.attr
+        else:
+            continue
+        target, attr = node.args[0], node.args[1]
+        if (
+            isinstance(target, ast.Name)
+            and target.id == "os"
+            and isinstance(attr, ast.Constant)
+            and attr.value in names
+        ):
+            found.append(f"{called} os.{attr.value}")
+    return found
+
+
 def starts_processes(source: str) -> list[str]:
     tree = ast.parse(source)
     found = [f"imports {module}" for module, _ in imported(tree) if module in PROCESS_MODULES]
     found += [f"uses os.{attr}" for attr in os_names(tree) if attr.startswith(PROCESS_OS_NAMES)]
+    found += dynamic_calls(tree)
+    found += looked_up(tree, set(PROCESS_OS_NAMES))
     return found
 
 
@@ -59,6 +106,8 @@ def reads_environment(source: str) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ENVIRONMENT_CALLS:
             found.append(f"calls .{node.func.attr}()")
+    found += dynamic_calls(tree)
+    found += looked_up(tree, ENVIRONMENT_OS_NAMES)
     return found
 
 
@@ -107,6 +156,11 @@ def test_adapter_internals_are_imported_only_by_their_own_adapter() -> None:
         "import os\nos.execvp('true', ['true'])",
         "from os import posix_spawn",
         "import multiprocessing",
+        "import importlib\nimportlib.import_module('subprocess')",
+        "__import__('subprocess')",
+        "import os\ngetattr(os, 'system')",
+        "eval('1')",
+        "exec('1')",
     ],
 )
 def test_a_module_that_starts_a_process_is_caught(source: str) -> None:
@@ -122,6 +176,8 @@ def test_a_module_that_starts_a_process_is_caught(source: str) -> None:
         "from pathlib import Path\nPath.home()",
         "import os.path\nos.path.expanduser('~')",
         "from pathlib import Path\nPath('~').expanduser()",
+        "__import__('os').environ",
+        "import os\ngetattr(os, 'environ')",
     ],
 )
 def test_a_module_that_reads_the_environment_is_caught(source: str) -> None:
@@ -140,6 +196,20 @@ def test_a_module_that_reads_the_environment_is_caught(source: str) -> None:
 )
 def test_reaching_into_an_adapter_is_caught(name: str, source: str) -> None:
     assert reaches_into_an_adapter(name, source) != []
+
+
+def test_the_agent_marker_is_only_on_the_live_agent_modules() -> None:
+    tests = Path(__file__).resolve().parent
+    # Split so this file does not contain the marker text it is looking for.
+    module_marker = "pytestmark = pytest.mark." + "agent"
+    test_marker = "@pytest.mark." + "agent"
+    marked = []
+    for path in tests.glob("test_*.py"):
+        text = path.read_text(encoding="utf-8")
+        if module_marker in text or test_marker in text:
+            marked.append(path.name)
+
+    assert sorted(marked) == sorted(AGENT_TEST_MODULES)
 
 
 def test_an_adapter_may_import_its_own_internals() -> None:
