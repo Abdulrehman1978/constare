@@ -16,7 +16,7 @@ import pytest
 
 PACKAGE = Path(__file__).resolve().parent.parent / "constare"
 
-MAY_START_PROCESSES = {"agents/claude_code/_process.py", "containment.py"}
+MAY_START_PROCESSES = {"process.py", "agents/claude_code/_process.py", "containment.py"}
 MAY_READ_ENVIRONMENT = {"cli.py"}
 
 PROCESS_MODULES = {"subprocess", "multiprocessing", "pty", "asyncio.subprocess"}

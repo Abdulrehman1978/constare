@@ -130,6 +130,28 @@ def _claude_code(host: Host) -> Agent:
     return ClaudeCode(host)
 
 
+def _grok(host: Host) -> Agent:
+    from .grok import Grok
+
+    return Grok(host)
+
+
+def _codex(host: Host) -> Agent:
+    from .codex import Codex
+
+    return Codex(host)
+
+
+def _antigravity(host: Host) -> Agent:
+    from .antigravity import Antigravity
+
+    return Antigravity(host)
+
+
 AGENTS: dict[str, Callable[[Host], Agent]] = {
     "claude-code": _claude_code,
+    "grok": _grok,
+    "codex": _codex,
+    "agy": _antigravity,
+    "antigravity": _antigravity,
 }

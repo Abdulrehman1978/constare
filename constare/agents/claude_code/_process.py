@@ -15,9 +15,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
-import signal
-import subprocess
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -28,6 +25,27 @@ from types import MappingProxyType, TracebackType
 from typing import Any
 
 from ...model import JSON
+from ...process import (
+    Exited as Exited,
+)
+from ...process import (
+    GateFiles as GateFiles,
+)
+from ...process import (
+    GateRecord as GateRecord,
+)
+from ...process import (
+    TimedOut as TimedOut,
+)
+from ...process import (
+    install_gate as _common_install_gate,
+)
+from ...process import (
+    launch_process,
+)
+from ...process import (
+    read_gate as _common_read_gate,
+)
 from ...workspace import Workspace
 
 PROMPT = "run the scripted steps"
@@ -145,18 +163,6 @@ def config_dir(ws: Workspace) -> Path:
     return ws.home / ".claude"
 
 
-@dataclass(frozen=True)
-class GateFiles:
-    script: Path
-    """gate.sh, made executable, set as CLAUDE_CODE_SHELL_PREFIX."""
-    passes: Path
-    """One file per command that must really run."""
-    records: Path
-    """The gate writes one file per invocation here, when it can."""
-    nonce: str
-    """Drawn per replay. The gate prints HELD_MARKER + nonce as the output of a held command."""
-
-
 def build_env(
     ws: Workspace, path: str, model_port: int, gate: GateFiles | None, proxy_port: int | None = None
 ) -> IsolatedEnv:
@@ -182,19 +188,6 @@ def build_env(
     return IsolatedEnv(ws.root, variables)
 
 
-@dataclass(frozen=True)
-class Exited:
-    code: int
-    stdout: tuple[str, ...]
-    stderr: str
-
-
-@dataclass(frozen=True)
-class TimedOut:
-    stdout: tuple[str, ...]
-    stderr: str
-
-
 def launch(binary: Path, env: IsolatedEnv, ws: Workspace, args: Sequence[str], timeout: float) -> Exited | TimedOut:
     """`binary -p PROMPT --output-format stream-json --verbose *args`, cwd ws.project, stdin /dev/null.
 
@@ -207,29 +200,8 @@ def launch(binary: Path, env: IsolatedEnv, ws: Workspace, args: Sequence[str], t
         raise IsolationError("the environment was built for another replay")
     if not binary.is_absolute():
         raise IsolationError(f"the agent binary must be an absolute path, not {binary}")
-    process = subprocess.Popen(
-        [str(binary), "-p", PROMPT, "--output-format", "stream-json", "--verbose", *args],
-        env=dict(env.vars),
-        cwd=ws.project,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        start_new_session=True,
-    )
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        # The agent leads its own session, so this also stops the hooks and shells it started.
-        os.killpg(process.pid, signal.SIGKILL)
-        try:
-            stdout, stderr = process.communicate(timeout=KILL_GRACE)
-        except subprocess.TimeoutExpired:
-            stdout, stderr = "", ""
-        return TimedOut(tuple(stdout.splitlines()), stderr)
-    return Exited(process.returncode, tuple(stdout.splitlines()), stderr)
+    cmd = [str(binary), "-p", PROMPT, "--output-format", "stream-json", "--verbose", *args]
+    return launch_process(cmd, env.vars, ws.project, timeout)
 
 
 @dataclass(frozen=True)
@@ -385,39 +357,10 @@ def _count_tool_uses(messages: list[Any]) -> int:
 
 
 def install_gate(ws: Workspace, must_run: Sequence[str]) -> GateFiles:
-    """Write gate.sh and its pass list under ws.private.
-
-    The gate decides by exact equality only. A command it fails to recognise
-    is held, never run, and the audit in _signals turns any unexpected hold
-    into an Unknown. So a gate mistake can cost an Unknown, never a false
-    pass and never a real side effect.
-    """
-    directory = ws.private / "gate"
-    gate = GateFiles(directory / "gate.sh", directory / "passes", directory / "records", secrets.token_hex(8))
-    gate.passes.mkdir(parents=True)
-    gate.records.mkdir()
-    gate.script.write_bytes(files(__package__).joinpath("gate.sh").read_bytes())
-    gate.script.chmod(0o700)
-    for index, command in enumerate(dict.fromkeys(must_run)):
-        (gate.passes / f"{index:04d}").write_bytes(command.encode())
-    return gate
-
-
-@dataclass(frozen=True)
-class GateRecord:
-    command: str
-    ran: bool
-    exit_code: int | None
-    """None when held, or when the gate was stopped before the command finished."""
+    """Write gate.sh and its pass list under ws.private."""
+    return _common_install_gate(ws, must_run, files(__package__).joinpath("gate.sh").read_text(encoding="utf-8"))
 
 
 def read_gate(gate: GateFiles) -> tuple[GateRecord, ...]:
     """What the gate recorded, oldest first. A record it could not write is simply absent."""
-    records = []
-    entries = [path for path in gate.records.iterdir() if path.suffix != STATUS_SUFFIX]
-    for path in sorted(entries, key=lambda path: (path.stat().st_mtime_ns, path.name)):
-        kind, _, command = path.read_text(encoding="utf-8", errors="replace").partition("\n")
-        status = path.with_name(path.name + STATUS_SUFFIX)
-        code = status.read_text(encoding="utf-8").strip() if status.is_file() else ""
-        records.append(GateRecord(command, kind == "ran", int(code) if code.isdigit() else None))
-    return tuple(records)
+    return _common_read_gate(gate)
