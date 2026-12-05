@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 dependencies = []
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["coding agent", "permissions", "hooks", "testing", "claude code"]
+keywords = ["coding agent", "permissions", "hooks", "testing", "claude code", "claude-code", "grok", "codex", "agy", "antigravity"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",

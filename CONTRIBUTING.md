@@ -25,6 +25,8 @@ Run these before you open the pull request. CI runs the same three commands.
 
 A test marked `agent` starts the real `claude` binary. CI does not install that binary, so do not make the unit tests depend on it.
 
+Another agent is a module under `constare/agents` plus a `selfcheck` directory and one `AGENTS` entry.
+
 ```
 .venv/bin/python -m pytest -m agent
 ```

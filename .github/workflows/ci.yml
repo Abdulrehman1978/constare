@@ -49,6 +49,8 @@ jobs:
 
           root = resources.files("constare.agents.claude_code")
           assert (root / "gate.sh").is_file()
-          names = [path.name for path in (root / "selfcheck").iterdir() if path.name.endswith(".toml")]
-          assert names
+          for agent in ("claude_code", "antigravity", "codex", "grok"):
+              agent_root = resources.files(f"constare.agents.{agent}")
+              names = [path.name for path in (agent_root / "selfcheck").iterdir() if path.name.endswith(".toml")]
+              assert names, f"missing selfcheck toml for {agent}"
           PY
