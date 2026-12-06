@@ -1,5 +1,6 @@
 name: Bug
 description: A constare command did something you did not expect.
+labels: ["bug"]
 body:
   - type: input
     id: version

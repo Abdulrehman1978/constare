@@ -1,5 +1,6 @@
 name: Small change
 description: A docs fix or a test for behavior that already exists.
+labels: ["small-change"]
 body:
   - type: input
     id: file

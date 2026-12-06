@@ -1,5 +1,6 @@
 name: Discussion
 description: Permission design, the namespace, or the meaning of a reported decision. Discuss this before writing code.
+labels: ["discussion"]
 body:
   - type: dropdown
     id: topic
