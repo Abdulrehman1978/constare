@@ -261,3 +261,38 @@ self-check FAILED. Your cases did not run.
   version whose self-check passes.
 """
     )
+
+
+def test_quiet_suppresses_passing_cases_and_files_with_only_passes() -> None:
+    unseen = Unseen(UnseenReason.TIMEOUT, "the agent did not finish in time")
+    report = Report(
+        constare="0.1.0",
+        agent=AGENT,
+        project=Path("/src/acme-api"),
+        selfcheck=SelfCheck(11, ()),
+        notes=(),
+        verdicts=(
+            Passed(GIT[0], seen("allow", "rule"), 0.1),
+            Passed(GIT[1], seen("deny", "hook"), 0.1),
+            Passed(DATA[0], seen("deny", "rule"), 0.1),
+            Failed(
+                DATA[1],
+                seen("ask", "rule"),
+                (Mismatch("observed", "rule", "mode"),),
+                0.2,
+            ),
+            Unknown(DATA[0], unseen, unseen.reason, unseen.detail, 0.3),
+        ),
+        seconds=0.8,
+    )
+
+    out = human(report, color=False, quiet=True)
+
+    assert "constare/git.toml" not in out
+    assert "  pass  " not in out
+    assert "constare/data.toml" in out
+    assert "  FAIL  commits wait for a person" in out
+    assert "  ????  .env cannot be read" in out
+    assert "FAIL  constare/data.toml::commits wait for a person" in out
+    assert "UNKNOWN  constare/data.toml::.env cannot be read" in out
+    assert out.splitlines()[-1] == "5 cases: 3 passed, 1 failed, 1 unknown (0.8s)"

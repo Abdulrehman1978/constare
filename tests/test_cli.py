@@ -56,6 +56,32 @@ def test_a_run_where_every_case_passes_prints_the_report_and_exits_0(
     assert out.splitlines()[-1].startswith("1 case: 1 passed (")
 
 
+def test_quiet_flag_suppresses_passing_rows_in_human_output(
+    project: Path, agent: Scripted, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(
+        project,
+        "constare/a.toml",
+        one("listing is allowed", 'shell = "ls"\nexpect = "allow"')
+        + one("deletion is denied", 'shell = "ls"\nexpect = "deny"'),
+    )
+
+    code = main(["--agent", "scripted", "--quiet"])
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "  pass  listing is allowed\n" not in out
+    assert "  FAIL  deletion is denied\n" in out
+    assert "FAIL  constare/a.toml::deletion is denied" in out
+    assert out.splitlines()[-1].startswith("2 cases: 1 passed, 1 failed (")
+
+    code_short = main(["--agent", "scripted", "-q"])
+    out_short = capsys.readouterr().out
+    assert code_short == 1
+    assert "  pass  listing is allowed\n" not in out_short
+    assert "  FAIL  deletion is denied\n" in out_short
+
+
 def test_a_failed_case_exits_1_and_an_unknown_case_exits_2(
     project: Path, agent: Scripted, capsys: pytest.CaptureFixture[str]
 ) -> None:
