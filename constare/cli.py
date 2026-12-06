@@ -11,12 +11,31 @@ import sys
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from . import containment, replay, report
-from .agents import AGENTS
-from .casefile import CASES_DIR, parse_target
-from .model import ExitCode, Host
 from .version import __version__
+
+if TYPE_CHECKING:
+    from .model import Host
+
+
+def __getattr__(name: str) -> object:
+    if name == "report":
+        from . import report
+
+        globals()["report"] = report
+        return report
+    if name == "replay":
+        from . import replay
+
+        globals()["replay"] = replay
+        return replay
+    if name == "containment":
+        from . import containment
+
+        globals()["containment"] = containment
+        return containment
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -32,18 +51,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     passed case. A printed report is the only thing on stdout. Help, version,
     a usage error and that stop do not print a report.
     """
+    supplied = argv is not None
+    raw = list(argv) if argv is not None else sys.argv[1:]
+    if not supplied and raw and raw[0].startswith("--constare-"):
+        from . import containment
+
+        visible = raw[2:] if containment.inside(os.environ, raw) else raw
+    else:
+        visible = raw
+
+    if "-h" in visible or "--help" in visible:
+        from .agents import AGENTS
+        from .casefile import CASES_DIR
+
+        cases_help = (
+            "a case file, a directory of case files, or FILE::CASE NAME "
+            f"(default: every file under {CASES_DIR}/)"
+        )
+        agent_help = f"one of: {', '.join(sorted(AGENTS))}"
+    else:
+        cases_help = ""
+        agent_help = ""
+
     parser = argparse.ArgumentParser(
         prog="constare",
         description="Check that a coding agent enforces the permission rules and hooks you wrote.",
     )
-    parser.add_argument(
-        "targets",
-        nargs="*",
-        metavar="TARGET",
-        help=f"a case file, a directory of case files, or FILE::CASE NAME (default: every file under {CASES_DIR}/)",
-    )
+    parser.add_argument("targets", nargs="*", metavar="TARGET", help=cases_help)
     parser.add_argument("--project", metavar="DIR", type=Path, help="the repository to test (default: the git root)")
-    parser.add_argument("--agent", metavar="NAME", default="claude-code", help=f"one of: {', '.join(sorted(AGENTS))}")
+    parser.add_argument("--agent", metavar="NAME", default="claude-code", help=agent_help)
     parser.add_argument("--format", choices=("human", "json"), default="human", help="output format (default: human)")
     parser.add_argument("-j", "--jobs", metavar="N", type=int, help="cases replayed in parallel")
     parser.add_argument("--keep", action="store_true", help="keep each replay directory and print where they are")
@@ -52,18 +88,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="let cases with effects act on this machine when the namespace is not available",
     )
+    parser.add_argument("--no-cache", action="store_true", help="ignore any cached self-check result")
     parser.add_argument("--version", action="version", version=f"constare {__version__}")
-    supplied = argv is not None
-    raw = list(argv) if argv is not None else sys.argv[1:]
-    visible = raw[2:] if not supplied and containment.inside(os.environ, raw) else raw
     try:
         args = parser.parse_args(visible)
     except SystemExit as stopped:
-        return ExitCode.PASSED if stopped.code == 0 else ExitCode.NOT_RUN
+        return 0 if stopped.code == 0 else 3
 
     if args.project is not None and not args.project.is_dir():
         print(f"constare: --project {args.project} is not a directory", file=sys.stderr)
-        return ExitCode.NOT_RUN
+        return 3
+    if args.jobs is not None and args.jobs <= 0:
+        print(f"constare: --jobs must be a positive integer, got {args.jobs}", file=sys.stderr)
+        return 3
+
+    from . import containment, replay, report
+    from .casefile import parse_target
+
     try:
         host = host_from_environment(args.project)
         targets = [parse_target(target, Path.cwd()) for target in args.targets]
@@ -76,6 +117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             keep=args.keep,
             allow_uncontained=args.uncontained,
             enter=enter,
+            cache=not args.no_cache,
         )
         if args.format == "json":
             sys.stdout.write(report.machine(outcome))
@@ -86,11 +128,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()
         print("constare: stopped by an unexpected error; nothing was judged", file=sys.stderr)
-        return ExitCode.NOT_RUN
+        return 3
 
 
 def host_from_environment(project: Path | None) -> Host:
     """Project: --project, else the git root of the cwd, else the cwd. Resolved with realpath."""
+    from .model import Host
+
     cwd = Path.cwd()
     root = project or next((path for path in (cwd, *cwd.parents) if (path / ".git").exists()), cwd)
     return Host(

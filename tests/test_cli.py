@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -134,13 +136,50 @@ def test_kept_replays_go_under_the_cache_directory_and_the_report_says_where(
     assert f"replays kept in {kept}\n" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("arguments", [["--no-such-flag"], ["--jobs", "many"], ["--project", "/no/such/directory"]])
+@pytest.mark.parametrize(
+    "arguments",
+    [["--no-such-flag"], ["--jobs", "many"], ["--jobs", "0"], ["--jobs", "-5"], ["--project", "/no/such/directory"]],
+)
 def test_a_usage_error_exits_3(
     project: Path, agent: Scripted, arguments: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["--agent", "scripted", *arguments]) == 3
     assert capsys.readouterr().out == ""
     assert agent.replayed == []
+
+
+def test_no_cache_flag_is_forwarded_to_replay_check(
+    project: Path, agent: Scripted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(project, "constare/a.toml", one("a", 'shell = "ls"\nexpect = "allow"'))
+    seen_cache: list[bool] = []
+    original = replay.check
+
+    def capture(*args: object, **kwargs: object) -> object:
+        seen_cache.append(bool(kwargs.get("cache", True)))
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(replay, "check", capture)
+    assert main(["--agent", "scripted", "--no-cache"]) == 0
+    assert seen_cache == [False]
+
+
+def test_version_does_not_eagerly_import_replay_or_agents() -> None:
+    script = (
+        "import sys; "
+        "from constare.cli import main; "
+        "assert main(['--version']) == 0; "
+        "assert 'constare.replay' not in sys.modules; "
+        "assert 'constare.agents' not in sys.modules"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parent.parent,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("argument", ["--help", "--version"])
