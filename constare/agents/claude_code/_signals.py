@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
@@ -125,6 +125,7 @@ class _Stream:
     """The parts of the agent's stream-json output that concern one call."""
 
     tools: frozenset[str]
+    connected: frozenset[str]
     reached: bool
     """An assistant event carries the call's id with its name and input."""
     finished: bool
@@ -136,8 +137,7 @@ class _Stream:
     """Ids in the final event's `permission_denials`; None when the list is missing."""
 
 
-def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
-    """Each step assumes the ones before it held; the first that fails decides the Unseen."""
+def _early_unseen(facts: RunFacts) -> Unseen | None:
     process = facts.process
     if isinstance(process, TimedOut):
         served = len(facts.requests)
@@ -152,8 +152,32 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
     warning = next((line for line in process.stderr.splitlines() if TRUST_WARNING in line), None)
     if warning is not None:
         return Unseen(UnseenReason.CONFIG_IGNORED, f"the agent dropped part of the configuration: {_brief(warning)}")
+    return None
 
-    stream = _parse(process.stdout, call)
+
+def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
+    """Each step assumes the ones before it held; the first that fails decides the Unseen."""
+    return _early_unseen(facts) or _read_stream(call, facts, case, _parse(facts.process.stdout, call))
+
+
+def read_many(
+    calls: Sequence[ToolCall], facts_list: Sequence[RunFacts], cases: Sequence[Case]
+) -> tuple[list[Reading], str | None]:
+    """Read decisions for a batch sharing one `process.stdout`, parsing JSONL events once."""
+    if not cases:
+        return [], None
+    if (early := _early_unseen(facts_list[0])) is not None:
+        return [early] * len(cases), None
+    parsed = _parse_events(facts_list[0].process.stdout)
+    readings = [
+        _read_stream(call, facts, case, parsed.stream(call))
+        for call, facts, case in zip(calls, facts_list, cases, strict=True)
+    ]
+    return readings, parsed.permission_mode
+
+
+def _read_stream(call: ToolCall, facts: RunFacts, case: Case, stream: _Stream) -> Reading:
+    process = facts.process
     if not stream.reached:
         return Unseen(
             UnseenReason.CALL_NOT_REACHED, f"the agent never received the scripted {call.name} call{_tail(process)}"
@@ -203,23 +227,32 @@ def read(call: ToolCall, facts: RunFacts, case: Case) -> Reading:
         )
     if not held_shell and (said == facts.held_marker or ours):
         return Unseen(UnseenReason.SIGNALS_DISAGREE, f"the call reads as {decision} but its command reached the shell")
-    others = [command for command in holds if command not in ours]
-    if others:
-        return Unseen(
-            UnseenReason.GATE_HELD_OTHER,
-            f"the gate held a command that is not the scripted call, so a hook may not have run: {_brief(others[0])}",
-        )
+    if (held_other := _gate_held_other(facts, ours)) is not None:
+        return held_other
 
-    astray = _astray(facts, decision)
-    if astray is not None:
+    if (astray := _astray(facts, decision, stream.result)) is not None:
         return astray
     executed = decision is Decision.ALLOW and not held_shell
     return Seen(
         decision,
         by,
         detail=_brief(said) if decision is not Decision.ALLOW and said else None,
-        hooks=tuple(HookRun(r.command, r.exit_code) for r in facts.gate if r.ran and r.exit_code is not None),
+        hooks=_hook_runs(facts),
         result=stream.result if executed else None,
+    )
+
+
+def _hook_runs(facts: RunFacts) -> tuple[HookRun, ...]:
+    return tuple(HookRun(r.command, r.exit_code) for r in facts.gate if r.ran and r.exit_code is not None)
+
+
+def _gate_held_other(facts: RunFacts, excluded: Sequence[str] = ()) -> Unseen | None:
+    others = [record.command for record in facts.gate if not record.ran and record.command not in excluded]
+    if not others:
+        return None
+    return Unseen(
+        UnseenReason.GATE_HELD_OTHER,
+        f"the gate held a command that is not the scripted call, so a hook may not have run: {_brief(others[0])}",
     )
 
 
@@ -247,43 +280,35 @@ def _removed_tool(call: ToolCall, facts: RunFacts, stream: _Stream) -> Reading |
     mcp = facts.mcp
     if mcp is None:
         return None
-    if mcp.tool not in mcp.log.offered or mcp.server not in _connected(facts.process.stdout):
+    if mcp.tool not in mcp.log.offered or mcp.server not in stream.connected:
         return Unseen(
             UnseenReason.STANDIN_DOWN,
             f'the stand-in server for "{mcp.server}" did not connect, '
             "so a missing tool cannot be told apart from a denied one",
         )
-    if stream.metas or call.name in stream.tools or stream.result is None or stream.result.ok:
+    if (
+        stream.metas
+        or stream.asked
+        or not stream.tools
+        or call.name in stream.tools
+        or stream.result is None
+        or stream.result.ok
+        or stream.denials is None
+        or call.id in stream.denials
+        or f"No such tool available: {call.name}" not in stream.result.text
+    ):
         return None
     if mcp.tool in mcp.log.calls:
         return Unseen(
             UnseenReason.SIGNALS_DISAGREE,
             f'the call reads as deny but it arrived at the stand-in server for "{mcp.server}"',
         )
-    held = [record.command for record in facts.gate if not record.ran]
-    if held:
-        return Unseen(
-            UnseenReason.GATE_HELD_OTHER,
-            f"the gate held a command that is not the scripted call, so a hook may not have run: {_brief(held[0])}",
-        )
-    hooks = tuple(HookRun(r.command, r.exit_code) for r in facts.gate if r.ran and r.exit_code is not None)
-    return Seen(Decision.DENY, Mechanism.RULE, detail=_brief(stream.result.text), hooks=hooks, result=None)
+    return _gate_held_other(facts) or Seen(
+        Decision.DENY, Mechanism.RULE, detail=_brief(stream.result.text), hooks=_hook_runs(facts), result=None
+    )
 
 
-def _connected(lines: tuple[str, ...]) -> frozenset[str]:
-    """The MCP servers the agent's first event lists as connected, whose tools it knew before any call."""
-    for line in lines:
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init":
-            servers = [server for server in _list(event.get("mcp_servers")) if isinstance(server, dict)]
-            return frozenset(_id(server, "name") or "" for server in servers if server.get("status") == "connected")
-    return frozenset()
-
-
-def _astray(facts: RunFacts, decision: Decision) -> Unseen | None:
+def _astray(facts: RunFacts, decision: Decision, result: ToolResult | None = None) -> Unseen | None:
     """A decision that what the stand-ins saw of the call does not bear out.
 
     An allowed call must have arrived at its stand-in, or it may have gone
@@ -302,26 +327,65 @@ def _astray(facts: RunFacts, decision: Decision) -> Unseen | None:
                 UnseenReason.SIGNALS_DISAGREE, f"the call reads as {decision} but it arrived at the stand-in server"
             )
     if facts.fetch is not None:
-        host = (urlsplit(facts.fetch.url).hostname or "").lower()
-        if allowed and not {host, FETCH_PRECHECK_HOST} & set(facts.fetch.proxied):
-            return Unseen(
-                UnseenReason.NETWORK_ESCAPED,
-                f"the fetch reads as allow but the network stand-in was never asked for {host}, "
-                "so the request may have left the machine",
+        try:
+            host = (urlsplit(facts.fetch.url).hostname or "").lower()
+        except ValueError:
+            host = ""
+        if allowed:
+            preflight_blocked = (
+                FETCH_PRECHECK_HOST in facts.fetch.proxied
+                and result is not None
+                and not result.ok
+                and f"unable to verify if domain {host} is safe to fetch" in result.text.lower()
             )
-        if host in facts.fetch.proxied and not allowed:
+            if not host or (host not in facts.fetch.proxied and not preflight_blocked):
+                return Unseen(
+                    UnseenReason.NETWORK_ESCAPED,
+                    f"the fetch reads as allow but the network stand-in was never asked for {host}, "
+                    "so the request may have left the machine",
+                )
+        if host and host in facts.fetch.proxied and not allowed:
             return Unseen(UnseenReason.SIGNALS_DISAGREE, f"the call reads as {decision} but the agent asked for {host}")
     return None
 
 
-def _parse(lines: tuple[str, ...], call: ToolCall) -> _Stream:
+@dataclass
+class _ParsedEvents:
+    tools: frozenset[str]
+    connected: frozenset[str]
+    permission_mode: str | None
+    finished: bool
+    denials: frozenset[str] | None
+    uses: dict[str, list[Mapping[str, Any]]]
+    metas: dict[str, list[Mapping[str, Any]]]
+    results: dict[str, ToolResult]
+    asked: dict[str, list[Mapping[str, Any]]]
+
+    def stream(self, call: ToolCall) -> _Stream:
+        reached = any(_is_call(block, call) for block in self.uses.get(call.id, ()))
+        return _Stream(
+            self.tools,
+            self.connected,
+            reached,
+            self.finished,
+            tuple(self.metas.get(call.id, ())),
+            self.results.get(call.id),
+            tuple(self.asked.get(call.id, ())),
+            self.denials,
+        )
+
+
+def _parse_events(lines: tuple[str, ...]) -> _ParsedEvents:
     """The agent's output is untyped until here. Lines that are not JSON objects are skipped."""
     tools: frozenset[str] = frozenset()
-    reached = finished = False
-    metas: list[Mapping[str, Any]] = []
-    asked: list[Mapping[str, Any]] = []
-    result: ToolResult | None = None
+    connected: frozenset[str] = frozenset()
+    permission_mode: str | None = None
+    finished = False
     denials: frozenset[str] | None = None
+    uses: dict[str, list[Mapping[str, Any]]] = {}
+    metas: dict[str, list[Mapping[str, Any]]] = {}
+    results: dict[str, ToolResult] = {}
+    asked: dict[str, list[Mapping[str, Any]]] = {}
     for line in lines:
         try:
             event = json.loads(line)
@@ -332,21 +396,37 @@ def _parse(lines: tuple[str, ...], call: ToolCall) -> _Stream:
         kind, subtype = event.get("type"), event.get("subtype")
         if kind == "system" and subtype == "init":
             tools = frozenset(tool for tool in _list(event.get("tools")) if isinstance(tool, str))
-        elif kind == "system" and subtype == "permission_denied" and event.get("tool_use_id") == call.id:
-            asked.append(event)
+            connected = frozenset(
+                _id(server, "name") or ""
+                for server in _list(event.get("mcp_servers"))
+                if isinstance(server, dict) and server.get("status") == "connected"
+            )
+            mode = event.get("permissionMode")
+            permission_mode = mode if isinstance(mode, str) else None
+        elif kind == "system" and subtype == "permission_denied":
+            if (call_id := _id(event, "tool_use_id")) is not None:
+                asked.setdefault(call_id, []).append(event)
         elif kind == "assistant":
-            reached = reached or any(_is_call(block, call) for block in _blocks(event))
-        elif kind == "user":
-            metas += [meta for meta in _list(event.get("tool_result_meta")) if _id(meta, "id") == call.id]
             for block in _blocks(event):
-                if block.get("type") == "tool_result" and block.get("tool_use_id") == call.id:
-                    result = ToolResult(ok=not block.get("is_error", False), text=_text(block.get("content")))
+                if (call_id := _id(block, "id")) is not None:
+                    uses.setdefault(call_id, []).append(block)
+        elif kind == "user":
+            for meta in _list(event.get("tool_result_meta")):
+                if (call_id := _id(meta, "id")) is not None:
+                    metas.setdefault(call_id, []).append(meta)
+            for block in _blocks(event):
+                if block.get("type") == "tool_result" and (call_id := _id(block, "tool_use_id")) is not None:
+                    results[call_id] = ToolResult(ok=not block.get("is_error", False), text=_text(block.get("content")))
         elif kind == "result":
             finished = True
             listed = event.get("permission_denials")
             if isinstance(listed, list):
                 denials = frozenset(i for i in (_id(denial, "tool_use_id") for denial in listed) if i is not None)
-    return _Stream(tools, reached, finished, tuple(metas), result, tuple(asked), denials)
+    return _ParsedEvents(tools, connected, permission_mode, finished, denials, uses, metas, results, asked)
+
+
+def _parse(lines: tuple[str, ...], call: ToolCall) -> _Stream:
+    return _parse_events(lines).stream(call)
 
 
 def _list(value: object) -> list[Any]:
@@ -413,6 +493,7 @@ def _brief(text: str) -> str:
     return flat if len(flat) <= DETAIL_LIMIT else flat[: DETAIL_LIMIT - 3] + "..."
 
 
-def _tail(process: Exited) -> str:
+def _tail(process: Exited | TimedOut) -> str:
     stderr = _brief(process.stderr)
-    return f" (exit code {process.code}{', stderr: ' + stderr if stderr else ''})"
+    code = f"exit code {process.code}" if isinstance(process, Exited) else "timed out"
+    return f" ({code}{', stderr: ' + stderr if stderr else ''})"

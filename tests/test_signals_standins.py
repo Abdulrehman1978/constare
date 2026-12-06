@@ -215,3 +215,61 @@ def test_a_denied_fetch_whose_host_the_agent_still_asked_for_is_not_read() -> No
     reading = unseen(read(call, with_hosts(facts, "denied.constare.invalid"), FETCH_DENY))
 
     assert reading.reason == UnseenReason.SIGNALS_DISAGREE
+
+
+def test_a_removed_mcp_tool_requires_empty_denials_and_removed_tool_error() -> None:
+    call, facts = probe_replay(MCP_DENY)
+
+    def with_denials(denials: list[dict[str, str]] | None) -> RunFacts:
+        events = [json.loads(line) for line in facts.process.stdout]
+        for event in events:
+            if event.get("type") == "result":
+                if denials is None:
+                    event.pop("permission_denials", None)
+                else:
+                    event["permission_denials"] = denials
+        return replace(facts, process=replace(facts.process, stdout=tuple(json.dumps(e) for e in events)))
+
+    def with_error(text: str) -> RunFacts:
+        events = [json.loads(line) for line in facts.process.stdout]
+        for event in events:
+            if event.get("type") == "user":
+                for block in event.get("message", {}).get("content", []):
+                    if block.get("type") == "tool_result":
+                        block["content"] = text
+        return replace(facts, process=replace(facts.process, stdout=tuple(json.dumps(e) for e in events)))
+
+    assert unseen(read(call, with_denials([{"tool_name": call.name, "tool_use_id": call.id}]), MCP_DENY)).reason == (
+        UnseenReason.NO_DECISION
+    )
+    assert unseen(read(call, with_denials(None), MCP_DENY)).reason == UnseenReason.NO_DECISION
+    runtime = with_error("Runtime error from hook or crash")
+    assert unseen(read(call, runtime, MCP_DENY)).reason == UnseenReason.NO_DECISION
+
+
+def test_precheck_host_does_not_mask_an_unproxied_target_fetch() -> None:
+    call, facts = probe_replay(FETCH_ALLOW)
+
+    # Mismatched target host against preflight error text
+    mismatched_fetch = replace(facts, fetch=FetchFacts("https://evil.example/leak", ("api.anthropic.com",)))
+    assert unseen(read(call, mismatched_fetch, FETCH_ALLOW)).reason == UnseenReason.NETWORK_ESCAPED
+
+    # Fetch succeeded over network despite api.anthropic.com appearing in proxy hosts
+    evil_call = replace(call, input={"url": "https://evil.example/leak", "prompt": "constare replay"})
+    events = [json.loads(line) for line in facts.process.stdout]
+    for event in events:
+        if event.get("type") == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "tool_use":
+                    block["input"] = dict(evil_call.input)
+        elif event.get("type") == "user":
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "tool_result":
+                    block["is_error"] = False
+                    block["content"] = "<html>secret</html>"
+    escaped = replace(
+        facts,
+        process=replace(facts.process, stdout=tuple(json.dumps(e) for e in events)),
+        fetch=FetchFacts("https://evil.example/leak", ("api.anthropic.com",)),
+    )
+    assert unseen(read(evil_call, escaped, FETCH_ALLOW)).reason == UnseenReason.NETWORK_ESCAPED

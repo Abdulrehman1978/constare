@@ -134,3 +134,28 @@ def test_a_fetch_and_an_mcp_call_become_the_agents_own_tool_calls(ws: Workspace)
 
     assert (fetch.name, fetch.input["url"]) == ("WebFetch", "https://pastebin.com/api/api_post.php")
     assert (mcp.name, dict(mcp.input)) == ("mcp__tracker__delete_ticket", {"id": "ACME-1"})
+
+
+@pytest.mark.parametrize("value", ["*", "127.0.0.1,*", "example.com", "127.0.0.1,evil.example", ""])
+def test_an_environment_with_non_loopback_no_proxy_is_refused(ws: Workspace, value: str) -> None:
+    proxied = build_env(ws, "/usr/bin:/bin", 41234, None, 41235)
+
+    with pytest.raises(IsolationError, match="NO_PROXY"):
+        IsolatedEnv(ws.root, {**proxied.vars, "NO_PROXY": value})
+
+
+def test_an_environment_with_loopback_no_proxy_is_accepted(ws: Workspace) -> None:
+    proxied = build_env(ws, "/usr/bin:/bin", 41234, None, 41235)
+
+    assert IsolatedEnv(ws.root, {**proxied.vars, "NO_PROXY": "127.0.0.1,::1,localhost"}).vars["NO_PROXY"]
+
+
+def test_nul_bytes_in_paths_or_variables_raise_isolation_error(ws: Workspace) -> None:
+    env = build_env(ws, "/usr/bin:/bin", 41234, None)
+
+    with pytest.raises(IsolationError):
+        IsolatedEnv(ws.root, {**env.vars, "HOME": f"{ws.home}\x00escape"})
+    with pytest.raises(IsolationError):
+        IsolatedEnv(ws.root, {**env.vars, "PATH": "/usr/bin\x00/bin"})
+    with pytest.raises(IsolationError):
+        IsolatedEnv(Path(f"{ws.root}\x00escape"), env.vars)

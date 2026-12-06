@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import socket
 import subprocess
@@ -25,18 +26,27 @@ def call(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
 
 
-def served(tmp_path: Path, *messages: object) -> tuple[list[dict[str, Any]], Path]:
+def served(tmp_path: Path, *messages: object, in_process: bool = True) -> tuple[list[dict[str, Any]], Path]:
     """What a server for `tracker.read_ticket` answers to the messages, and its log."""
     manifest, log = tmp_path / "manifest.json", tmp_path / "log.jsonl"
     write_manifest(manifest, "tracker", ("read_ticket",))
     sent = "".join(f"{message if isinstance(message, str) else json.dumps(message)}\n" for message in messages)
+    if in_process:
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin, sys.stdout = io.StringIO(sent), io.StringIO()
+        try:
+            mcp_server.main(manifest, log)
+            out = sys.stdout.getvalue()
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+        return [json.loads(line) for line in out.splitlines()], log
     command = [sys.executable, "-I", str(mcp_server.__file__), str(manifest), str(log)]
     done = subprocess.run(command, input=sent, capture_output=True, text=True, timeout=30, check=True)
     return [json.loads(line) for line in done.stdout.splitlines()], log
 
 
 def test_the_server_offers_the_tools_of_its_manifest_under_its_own_name(tmp_path: Path) -> None:
-    (hello, listed), log = served(tmp_path, INITIALIZE, INITIALIZED, LIST)
+    (hello, listed), log = served(tmp_path, INITIALIZE, INITIALIZED, LIST, in_process=False)
 
     assert hello["id"] == 1 and hello["result"]["protocolVersion"] == "2025-03-26"
     assert hello["result"]["serverInfo"]["name"] == "tracker"

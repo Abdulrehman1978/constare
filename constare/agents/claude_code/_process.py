@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -25,36 +26,14 @@ from types import MappingProxyType, TracebackType
 from typing import Any
 
 from ...model import JSON
-from ...process import (
-    Exited as Exited,
-)
-from ...process import (
-    GateFiles as GateFiles,
-)
-from ...process import (
-    GateRecord as GateRecord,
-)
-from ...process import (
-    TimedOut as TimedOut,
-)
-from ...process import (
-    install_gate as _common_install_gate,
-)
-from ...process import (
-    launch_process,
-)
-from ...process import (
-    read_gate as _common_read_gate,
-)
+from ...process import Exited as Exited
+from ...process import TimedOut as TimedOut
+from ...process import launch_process
 from ...workspace import Workspace
 
 PROMPT = "run the scripted steps"
 """The user turn of every replay. The scripted model never reads it."""
-STATUS_SUFFIX = ".status"
-"""gate.sh writes a passed command's exit status next to its record, under this suffix."""
-KILL_GRACE = 5.0
-"""Seconds to wait for the output of a killed agent whose descendants may still hold its pipes."""
-MODEL_POLL = 0.02
+MODEL_POLL = 0.002
 """Seconds between the scripted model's checks for shutdown, so closing one costs no visible time."""
 
 MOCK_API_KEY = "sk-ant-constare-mock-not-a-real-key"
@@ -87,6 +66,7 @@ PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY")
 """Where the agent sends its own web requests. Each must be a loopback address, as the model's is."""
 NO_PROXY = "127.0.0.1,localhost"
 """Keeps the scripted model reachable when the proxy variables are set."""
+LOOPBACK_NO_PROXY = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 
 
 class IsolationError(Exception):
@@ -123,20 +103,29 @@ class IsolatedEnv:
 def _isolation_problems(run_root: Path, variables: Mapping[str, str]) -> list[str]:
     problems = [f"{key} is not a variable an agent process may have" for key in sorted(set(variables) - ALLOWED_KEYS)]
     problems += [f"{key} is not set" for key in REQUIRED_KEYS if key not in variables]
+    problems += [f"{key} contains a NUL byte" for key, value in sorted(variables.items()) if "\x00" in value]
 
-    address = LOOPBACK_URL.fullmatch(variables.get("ANTHROPIC_BASE_URL", ""))
-    if "ANTHROPIC_BASE_URL" in variables and (address is None or not 0 < int(address.group(1)) < 65536):
-        problems.append("ANTHROPIC_BASE_URL is not a loopback address with a port")
+    for key in ("ANTHROPIC_BASE_URL", *PROXY_KEYS):
+        if key in variables:
+            address = LOOPBACK_URL.fullmatch(variables[key])
+            if address is None or not 0 < int(address.group(1)) < 65536:
+                problems.append(f"{key} is not a loopback address with a port")
     if variables.get("ANTHROPIC_API_KEY", MOCK_API_KEY) != MOCK_API_KEY:
         problems.append("ANTHROPIC_API_KEY is not the mock key")
-    for key in PROXY_KEYS:
-        proxy = LOOPBACK_URL.fullmatch(variables.get(key, ""))
-        if key in variables and (proxy is None or not 0 < int(proxy.group(1)) < 65536):
-            problems.append(f"{key} is not a loopback address with a port")
+    if "NO_PROXY" in variables:
+        no_proxy = variables["NO_PROXY"]
+        parts = [part.strip().lower() for part in no_proxy.split(",")]
+        if not no_proxy.strip() or any(part not in LOOPBACK_NO_PROXY for part in parts):
+            problems.append("NO_PROXY may only list loopback addresses")
 
     if not run_root.is_absolute():
         return [*problems, f"the run directory {run_root} is not absolute"]
-    root = Path(os.path.realpath(run_root))
+    try:
+        if "\x00" in str(run_root):
+            raise ValueError("NUL byte in run directory")
+        root = Path(os.path.realpath(run_root))
+    except (OSError, ValueError):
+        return [*problems, f"the run directory {run_root!r} is invalid"]
     for temp_root in _agent_temp_roots():
         if root.is_relative_to(temp_root):
             problems.append(f"the run directory is under the agent's temp root {temp_root}")
@@ -144,7 +133,13 @@ def _isolation_problems(run_root: Path, variables: Mapping[str, str]) -> list[st
     for key in INSIDE_RUN_KEYS:
         if key in variables:
             value = variables[key]
-            if not os.path.isabs(value) or not Path(os.path.realpath(value)).is_relative_to(root):
+            try:
+                if "\x00" in value:
+                    raise ValueError("NUL byte")
+                inside = os.path.isabs(value) and Path(os.path.realpath(value)).is_relative_to(root)
+            except (OSError, ValueError):
+                inside = False
+            if not inside:
                 problems.append(f"{key} is not inside the run directory")
     return problems
 
@@ -188,19 +183,26 @@ def build_env(
     return IsolatedEnv(ws.root, variables)
 
 
-def launch(binary: Path, env: IsolatedEnv, ws: Workspace, args: Sequence[str], timeout: float) -> Exited | TimedOut:
-    """`binary -p PROMPT --output-format stream-json --verbose *args`, cwd ws.project, stdin /dev/null.
+def launch(
+    binary: Path, env: IsolatedEnv, ws: Workspace, args: Sequence[str], timeout: float, *, bare: bool = False
+) -> Exited | TimedOut:
+    """`binary -p PROMPT --output-format stream-json --verbose *args` (or `binary *args` when `bare`), cwd ws.project.
 
     The one place a process is started. The process gets exactly env.vars:
     subprocess is always given env=, never None, which would inherit.
     """
     if not isinstance(env, IsolatedEnv):
         raise IsolationError("launch needs an IsolatedEnv, not a plain mapping")
-    if os.path.realpath(env.run_root) != os.path.realpath(ws.root):
+    try:
+        same_root = os.path.realpath(env.run_root) == os.path.realpath(ws.root)
+    except (OSError, ValueError) as error:
+        raise IsolationError(f"invalid run directory: {error}") from error
+    if not same_root:
         raise IsolationError("the environment was built for another replay")
     if not binary.is_absolute():
         raise IsolationError(f"the agent binary must be an absolute path, not {binary}")
-    cmd = [str(binary), "-p", PROMPT, "--output-format", "stream-json", "--verbose", *args]
+    prefix = () if bare else ("-p", PROMPT, "--output-format", "stream-json", "--verbose")
+    cmd = [str(binary), *prefix, *args]
     return launch_process(cmd, env.vars, ws.project, timeout)
 
 
@@ -220,19 +222,38 @@ class RequestLog:
 
 
 class ScriptedModel:
-    """A Messages API on 127.0.0.1:0 that asks for one tool call, then ends the turn.
+    """A Messages API on 127.0.0.1:0 that asks for scripted tool calls, then ends the turn.
 
-    Stateless per request: when the request offers tools and its messages hold
-    no tool_use yet, reply with `call` as a tool_use; otherwise reply with
-    text and end_turn. Without a call it only ever ends the turn. Runs in a
-    thread of the constare process, one per replay, so replays share nothing.
+    Stateless per request step: when the request offers tools and its messages
+    hold fewer tool_use blocks than the scripted call count, reply with the
+    next chunk of tool_use blocks (up to `turn_size`); otherwise reply with
+    text and end_turn. Without calls it only ever ends the turn. Runs in a
+    thread of the constare process, one per replay/batch.
     """
 
     port: int
     requests: list[RequestLog]
+    turn_gates: dict[int, tuple[GateRecord, ...]]
 
-    def __init__(self, call: ToolCall | None) -> None:
-        self._call = call
+    def __init__(
+        self,
+        call: ToolCall | Sequence[ToolCall] | None,
+        *,
+        turn_size: int = 1,
+        gate: GateFiles | None = None,
+    ) -> None:
+        if call is None:
+            self._calls: tuple[ToolCall, ...] = ()
+        elif isinstance(call, ToolCall):
+            self._calls = (call,)
+        else:
+            self._calls = tuple(call)
+        self._turn_size = max(1, turn_size)
+        self._gate = gate
+        self._lock = threading.Lock()
+        self._seen_gate: set[str] = set()
+        self._active_turn: int | None = None
+        self.turn_gates = {}
         self.requests = []
 
     def __enter__(self) -> ScriptedModel:
@@ -248,16 +269,46 @@ class ScriptedModel:
         self._server.server_close()
         self._thread.join()
 
+    def finish_gates(self) -> tuple[GateRecord, ...]:
+        """Drain remaining gate records after launch finishes."""
+        if self._gate is None:
+            return ()
+        with self._lock:
+            rest = _read_new_gate_entries(self._gate, self._seen_gate)
+            if self._active_turn is not None and self._turn_size == 1:
+                self.turn_gates[self._active_turn] = self.turn_gates.get(self._active_turn, ()) + rest
+                self._active_turn = None
+                return ()
+            return rest
+
     def _reply(self, request: Mapping[str, Any], path: str) -> tuple[list[dict[str, Any]], str]:
         """The content blocks and stop reason for one request, which is logged."""
-        messages = request.get("messages")
-        step = _count_tool_uses(messages if isinstance(messages, list) else [])
-        had_tools = bool(request.get("tools"))
-        self.requests.append(RequestLog(path, had_tools, step))
-        if self._call is not None and had_tools and step == 0 and path.endswith("/messages"):
-            call = {"type": "tool_use", "id": self._call.id, "name": self._call.name, "input": dict(self._call.input)}
-            return [call], "tool_use"
-        return [{"type": "text", "text": "done"}], "end_turn"
+        with self._lock:
+            messages = request.get("messages")
+            step = _count_tool_uses(messages if isinstance(messages, list) else [])
+            had_tools = bool(request.get("tools"))
+            self.requests.append(RequestLog(path, had_tools, step))
+            if not path.endswith("/messages"):
+                return [{"type": "text", "text": "done"}], "end_turn"
+            if had_tools:
+                if (
+                    self._gate is not None
+                    and self._turn_size == 1
+                    and self._active_turn is not None
+                    and step > self._active_turn
+                ):
+                    self.turn_gates[self._active_turn] = self.turn_gates.get(
+                        self._active_turn, ()
+                    ) + _read_new_gate_entries(self._gate, self._seen_gate)
+                if step < len(self._calls):
+                    self._active_turn = step
+                    chunk = self._calls[step : step + self._turn_size]
+                    return [
+                        {"type": "tool_use", "id": call.id, "name": call.name, "input": dict(call.input)}
+                        for call in chunk
+                    ], "tool_use"
+                self._active_turn = None
+            return [{"type": "text", "text": "done"}], "end_turn"
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         model = self
@@ -356,11 +407,48 @@ def _count_tool_uses(messages: list[Any]) -> int:
     return count
 
 
+@dataclass(frozen=True)
+class GateFiles:
+    script: Path
+    passes: Path
+    records: Path
+    nonce: str
+
+
+@dataclass(frozen=True)
+class GateRecord:
+    command: str
+    ran: bool
+    exit_code: int | None
+
+
 def install_gate(ws: Workspace, must_run: Sequence[str]) -> GateFiles:
     """Write gate.sh and its pass list under ws.private."""
-    return _common_install_gate(ws, must_run, files(__package__).joinpath("gate.sh").read_text(encoding="utf-8"))
+    directory = ws.private / "gate"
+    gate = GateFiles(directory / "gate.sh", directory / "passes", directory / "records", secrets.token_hex(8))
+    gate.passes.mkdir(parents=True, exist_ok=True)
+    gate.records.mkdir(parents=True, exist_ok=True)
+    gate.script.write_text(files(__package__).joinpath("gate.sh").read_text(encoding="utf-8"), encoding="utf-8")
+    gate.script.chmod(0o700)
+    for index, command in enumerate(dict.fromkeys(must_run)):
+        (gate.passes / f"{index:04d}").write_bytes(command.encode("utf-8"))
+    return gate
+
+
+def _read_new_gate_entries(gate: GateFiles, seen: set[str]) -> tuple[GateRecord, ...]:
+    if not gate.records.exists():
+        return ()
+    entries = [path for path in gate.records.iterdir() if not path.name.endswith(".status") and path.name not in seen]
+    records = []
+    for path in sorted(entries, key=lambda path: (path.stat().st_mtime_ns, path.name)):
+        seen.add(path.name)
+        kind, _, command = path.read_text(encoding="utf-8", errors="replace").partition("\n")
+        status = path.with_name(path.name + ".status")
+        code = status.read_text(encoding="utf-8").strip() if status.is_file() else ""
+        records.append(GateRecord(command, kind == "ran", int(code) if code.isdigit() else None))
+    return tuple(records)
 
 
 def read_gate(gate: GateFiles) -> tuple[GateRecord, ...]:
     """What the gate recorded, oldest first. A record it could not write is simply absent."""
-    return _common_read_gate(gate)
+    return _read_new_gate_entries(gate, set())

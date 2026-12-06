@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 REFUSAL = b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
 READ_TIMEOUT = 5.0
 """Seconds a client has to send its request line."""
-POLL = 0.02
+POLL = 0.002
 """Seconds between checks for shutdown, so closing the proxy costs no visible time."""
 MAX_REQUEST_LINE = 65536
 

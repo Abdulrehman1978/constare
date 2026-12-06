@@ -174,38 +174,34 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
         notes.append(Note(where, text))
 
     sources: list[tuple[str, Settings]] = []
+
+    def add_source(shown: str, settings: Settings | None) -> None:
+        if settings is None:
+            problem(f"{shown} is not a JSON object, so constare cannot tell what a replay would load from it")
+        else:
+            sources.append((shown, settings))
+
     for layer, path in _layer_settings(host).items():
         if layer not in replay.layers:
             continue
         shown = _shown(path, host)
         if not path.is_file():
             note(f"{layer} layer is empty: {shown} not found")
-            continue
-        settings = _load(path)
-        if settings is None:
-            problem(f"{shown} is not a JSON object, so constare cannot tell what a replay would load from it")
         else:
-            sources.append((shown, settings))
+            add_source(shown, _load(path))
     for fixture in SETTINGS_FIXTURES:
         if fixture in replay.fixtures:
-            shown = f'the fixture "{fixture}"'
-            settings = _parse(replay.fixtures[fixture])
-            if settings is None:
-                problem(f"{shown} is not a JSON object, so constare cannot tell what a replay would load from it")
-            else:
-                sources.append((shown, settings))
+            add_source(f'the fixture "{fixture}"', _parse(replay.fixtures[fixture]))
 
     for fixture in replay.fixtures:
         if fixture == TRUST_FIXTURE or _installed(fixture, host, replay.layers):
             problem(f'the fixture "{fixture}" would replace a file the replay installs')
 
-    if Layer.PROJECT in replay.layers:
-        unusual = _unusual(host.project / PROJECT_CONFIG_DIR)
-        if unusual is not None:
-            problem(f"{_shown(unusual, host)} is not a regular file, so it cannot be copied into the replay")
-    if Layer.USER in replay.layers:
-        unusual = _unusual(user_config_dir(host) / USER_HOOKS_DIR)
-        if unusual is not None:
+    for layer, directory in (
+        (Layer.PROJECT, host.project / PROJECT_CONFIG_DIR),
+        (Layer.USER, user_config_dir(host) / USER_HOOKS_DIR),
+    ):
+        if layer in replay.layers and (unusual := _unusual(directory)) is not None:
             problem(f"{_shown(unusual, host)} is not a regular file, so it cannot be copied into the replay")
 
     if Layer.PROJECT in replay.layers and _size(host.project / PROJECT_CONFIG_DIR) > MAX_COPY_BYTES:
@@ -223,23 +219,22 @@ def inspect(host: Host, replay: ReplaySettings, cases: Sequence[Case]) -> tuple[
         for command in _hook_commands(settings):
             commands.add(command)
             for written, path in _named_paths(command, host):
+                prefix = f"the hook command {command} in {shown} names {written}"
                 if os.path.lexists(path) and not _in_replay(path, host, replay):
+                    add = _shown(path, host)
                     problem(
-                        f"the hook command {command} in {shown} names {written}, which exists on this machine "
-                        f'but would be missing from the replay; add "{_shown(path, host)}" to include in [replay]'
+                        f"{prefix}, which exists on this machine but would be missing from the replay; "
+                        f'add "{add}" to include in [replay]'
                     )
                 elif path.is_symlink():
                     target = _symlink_target(path)
-                    where = _shown(target, host)
+                    dest = _shown(target, host)
                     if not os.path.lexists(target):
-                        problem(
-                            f"the hook command {command} in {shown} names {written}, "
-                            "a symlink whose target does not exist"
-                        )
+                        problem(f"{prefix}, a symlink whose target does not exist")
                     elif not _in_replay(target, host, replay):
                         problem(
-                            f"the hook command {command} in {shown} names {written}, a symlink to {where}, "
-                            f'which would be missing from the replay; add "{where}" to include in [replay]'
+                            f"{prefix}, a symlink to {dest}, which would be missing from the replay; "
+                            f'add "{dest}" to include in [replay]'
                         )
         dropped = [key for key in CONNECTION_KEYS if key in settings]
         if dropped:
@@ -398,7 +393,11 @@ def install(ws: Workspace, host: Host, layers: frozenset[Layer]) -> None:
             return [name for name in names if top and (name in NOT_CONFIG or name == Path(LOCAL_SETTINGS).name)]
 
         shutil.copytree(source, target, ignore=skip, dirs_exist_ok=True, symlinks=True)
-        copied.append(ws.project / PROJECT_SETTINGS)
+        copied_settings = ws.project / PROJECT_SETTINGS
+        if copied_settings.is_symlink() and (host.project / PROJECT_SETTINGS).is_file():
+            copied_settings.unlink()
+            shutil.copy2(host.project / PROJECT_SETTINGS, copied_settings)
+        copied.append(copied_settings)
     if Layer.LOCAL in layers and (host.project / LOCAL_SETTINGS).is_file():
         target.mkdir(parents=True, exist_ok=True)
         shutil.copy2(host.project / LOCAL_SETTINGS, ws.project / LOCAL_SETTINGS)
@@ -423,7 +422,17 @@ def install(ws: Workspace, host: Host, layers: frozenset[Layer]) -> None:
 
 
 def _dump(path: Path, value: Mapping[str, Any]) -> None:
+    path.unlink(missing_ok=True)
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
+def _symlink_parent(root: Path, path: Path) -> bool:
+    cur = path.parent
+    while cur != root and cur != cur.parent:
+        if cur.is_symlink():
+            return True
+        cur = cur.parent
+    return False
 
 
 def map_paths(
@@ -445,7 +454,9 @@ def _mapped(settings: dict[str, object], places: Mapping[Path, str]) -> tuple[di
     # project, and a replacement that itself lies under the real home is not mapped again.
     replacements = {str(path): new for path, new in places.items()}
     longest_first = sorted(replacements, key=len, reverse=True)
-    pattern = re.compile(rf"(?<![\w.-])(?:{'|'.join(re.escape(path) for path in longest_first)})(?![\w.-])")
+    left = r"(?:^|(?<=^/)|(?<=[\s(:,'\"=])|(?<=[\s(:,'\"=]/))"
+    right = r"(?=$|[/\s):,*'\"])"
+    pattern = re.compile(rf"{left}(?:{'|'.join(re.escape(path) for path in longest_first)}){right}")
     pairs: list[tuple[str, str]] = []
 
     def rewrite(value: object) -> object:
@@ -470,6 +481,8 @@ def neutralise(ws: Workspace) -> str | None:
     not a JSON object: constare cannot tell what the agent would load from it.
     """
     for path in _replay_settings(ws):
+        if _symlink_parent(ws.root, path):
+            return f"{path.relative_to(ws.root)} in the replay reaches through a symlink"
         if not path.is_file():
             continue
         settings = _load(path)

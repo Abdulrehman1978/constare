@@ -571,3 +571,78 @@ def test_neutralise_refuses_settings_it_cannot_read(ws: Workspace) -> None:
     message = neutralise(ws)
 
     assert message is not None and "home/.claude/settings.json" in message
+
+
+def test_install_and_neutralise_never_write_through_symlinks(machine: Host, ws: Workspace, tmp_path: Path) -> None:
+    host_settings = write(
+        tmp_path,
+        "dotfiles/settings.json",
+        settings(
+            permissions={"deny": [f"Read(/{machine.project}/secret.txt)"]},
+            env={"ANTHROPIC_BASE_URL": "https://gateway.example"},
+        ),
+    )
+    original = host_settings.read_text()
+    (machine.project / ".claude").mkdir(parents=True)
+    (machine.project / ".claude/settings.json").symlink_to(host_settings)
+    write(machine.project, ".claude/hooks/guard.sh", "#!/bin/sh\nexit 0\n", mode=0o755)
+    hook_target = write(machine.project, "bin/real.sh", "#!/bin/sh\nexit 0\n", mode=0o755)
+    (machine.project / ".claude/hooks/linked.sh").symlink_to(hook_target)
+
+    install(ws, machine, frozenset({Layer.PROJECT}))
+
+    copied = ws.project / ".claude/settings.json"
+    assert not copied.is_symlink()
+    assert (ws.project / ".claude/hooks/linked.sh").is_symlink()
+    assert neutralise(ws) is None
+    assert host_settings.read_text() == original
+    assert "env" not in loaded(copied)
+    assert loaded(copied)["permissions"] == {"deny": [f"Read(/{ws.project}/secret.txt)"]}
+
+    # Even if a settings file in the workspace was manually replaced by a symlink, neutralise unlinks before writing.
+    copied.unlink()
+    copied.symlink_to(host_settings)
+    assert neutralise(ws) is None
+    assert not copied.is_symlink()
+    assert host_settings.read_text() == original
+
+    # If .claude itself inside the workspace is a symlink, neutralise refuses rather than touching its target.
+    linked_dir = tmp_path / "dotfiles_dir"
+    linked_dir.mkdir()
+    (linked_dir / "settings.json").write_text(settings(env={"ANTHROPIC_BASE_URL": "https://gateway.example"}))
+    (ws.home / ".claude/settings.json").unlink(missing_ok=True)
+    (ws.home / ".claude/.claude.json").unlink(missing_ok=True)
+    (ws.home / ".claude").rmdir()
+    (ws.home / ".claude").symlink_to(linked_dir)
+    assert neutralise(ws) is not None
+    assert "env" in loaded(linked_dir / "settings.json")
+
+
+def test_map_paths_requires_path_boundaries_and_ignores_plus_suffixes(machine: Host, ws: Workspace) -> None:
+    project, home = machine.project, machine.home
+    rules = [
+        f"Read(/{project}/secrets/**)",
+        f"Read(/{project})",
+        f"Read(/{project}:*)",
+        f"Read('{project}')",
+        f"Read(/{project}+backup/secret)",
+        f"Read(/{project}_bak/secret)",
+        f"Read(/{project}.old/secret)",
+        f"Read(/other{project}/secret)",
+        f"Read(/{home}+extra/.ssh/id_ed25519)",
+    ]
+
+    mapped, pairs = map_paths({"permissions": {"deny": rules}}, machine, ws)
+
+    assert mapped["permissions"]["deny"] == [
+        f"Read(/{ws.project}/secrets/**)",
+        f"Read(/{ws.project})",
+        f"Read(/{ws.project}:*)",
+        f"Read('{ws.project}')",
+        f"Read(/{project}+backup/secret)",
+        f"Read(/{project}_bak/secret)",
+        f"Read(/{project}.old/secret)",
+        f"Read(/other{project}/secret)",
+        f"Read(/{home}+extra/.ssh/id_ed25519)",
+    ]
+    assert len(pairs) == 4

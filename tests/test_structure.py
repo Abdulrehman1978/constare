@@ -9,6 +9,7 @@ environment by accident.
 from __future__ import annotations
 
 import ast
+import functools
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -32,6 +33,11 @@ AGENT_TEST_MODULES = {
     "test_agent_modes.py",
     "test_agent_standins.py",
 }
+
+
+@functools.cache
+def _parse(source: str) -> ast.Module:
+    return ast.parse(source)
 
 
 def imported(tree: ast.Module) -> Iterator[tuple[str, str | None]]:
@@ -92,7 +98,7 @@ def looked_up(tree: ast.Module, names: set[str]) -> list[str]:
 
 
 def starts_processes(source: str) -> list[str]:
-    tree = ast.parse(source)
+    tree = _parse(source)
     found = [f"imports {module}" for module, _ in imported(tree) if module in PROCESS_MODULES]
     found += [f"uses os.{attr}" for attr in os_names(tree) if attr.startswith(PROCESS_OS_NAMES)]
     found += dynamic_calls(tree)
@@ -101,7 +107,7 @@ def starts_processes(source: str) -> list[str]:
 
 
 def reads_environment(source: str) -> list[str]:
-    tree = ast.parse(source)
+    tree = _parse(source)
     found = [f"uses os.{attr}" for attr in os_names(tree) if attr in ENVIRONMENT_OS_NAMES]
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ENVIRONMENT_CALLS:
@@ -115,7 +121,7 @@ def reaches_into_an_adapter(name: str, source: str) -> list[str]:
     """Imports of underscore modules, except an adapter importing its own with `from . import`."""
     inside_adapter = name.startswith("agents/") and name.count("/") >= 2
     found = []
-    for module, imported_name in imported(ast.parse(source)):
+    for module, imported_name in imported(_parse(source)):
         own = inside_adapter and module.startswith(".") and not module.startswith("..")
         segments = [s for s in module.split(".") if s] + ([imported_name] if imported_name else [])
         if not own and any(s.startswith("_") and not s.startswith("__") for s in segments):
@@ -123,9 +129,16 @@ def reaches_into_an_adapter(name: str, source: str) -> list[str]:
     return found
 
 
+@functools.cache
+def _package_sources() -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (path.relative_to(PACKAGE).as_posix(), path.read_text(encoding="utf-8"))
+        for path in sorted(PACKAGE.rglob("*.py"))
+    )
+
+
 def sources() -> Iterator[tuple[str, str]]:
-    for path in sorted(PACKAGE.rglob("*.py")):
-        yield path.relative_to(PACKAGE).as_posix(), path.read_text(encoding="utf-8")
+    return iter(_package_sources())
 
 
 def test_the_package_is_where_this_test_looks() -> None:

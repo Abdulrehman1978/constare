@@ -88,7 +88,7 @@ def test_a_process_that_outlives_the_timeout_is_stopped(tmp_path: Path, ws: Work
     script = "#!/bin/sh\necho started\nsleep 30 &\nsleep 30\n"
     started = time.monotonic()
 
-    result = launch(binary(tmp_path, script), build_env(ws, "/usr/bin:/bin", 41234, None), ws, [], timeout=0.5)
+    result = launch(binary(tmp_path, script), build_env(ws, "/usr/bin:/bin", 41234, None), ws, [], timeout=0.15)
 
     assert isinstance(result, TimedOut)
     assert result.stdout == ("started",)
@@ -231,3 +231,74 @@ def test_each_model_listens_on_its_own_loopback_port() -> None:
 
     with pytest.raises(OSError):
         post(first.port, {"messages": [ASKED]})
+
+
+def test_the_model_serves_batched_turns_and_tracks_gate_records_per_turn(ws: Workspace) -> None:
+    from constare.agents.claude_code._process import install_gate
+
+    calls = [ToolCall(f"toolu_constare_{i}", "Bash", {"command": f"echo {i}"}) for i in range(9)]
+    with ScriptedModel(calls, turn_size=7) as model:
+        _, _, first_turn = post(model.port, {"stream": True, "tools": TOOLS, "messages": [ASKED]})
+        answered_seven = [
+            ASKED,
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": c.id, "name": c.name, "input": {}} for c in calls[:7]],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": c.id, "content": "ok"} for c in calls[:7]],
+            },
+        ]
+        _, _, second_turn = post(model.port, {"stream": True, "tools": TOOLS, "messages": answered_seven})
+
+    assert [b["id"] for b in streamed_message(first_turn)["content"]] == [c.id for c in calls[:7]]
+    assert [b["id"] for b in streamed_message(second_turn)["content"]] == [c.id for c in calls[7:]]
+
+    gate = install_gate(ws, [])
+    with ScriptedModel(calls[:2], turn_size=1, gate=gate) as model:
+        post(model.port, {"stream": True, "tools": TOOLS, "messages": [ASKED]})
+        (gate.records / "rec00001").write_text("ran\nhook-0", encoding="utf-8")
+        (gate.records / "rec00001.status").write_text("0\n", encoding="utf-8")
+        post(
+            model.port,
+            {
+                "stream": True,
+                "tools": TOOLS,
+                "messages": [
+                    ASKED,
+                    {
+                        "role": "assistant",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": calls[0].id,
+                            "name": "Bash",
+                            "input": {},
+                        }],
+                    },
+                ],
+            },
+        )
+        (gate.records / "rec00002").write_text("ran\nhook-1", encoding="utf-8")
+        (gate.records / "rec00002.status").write_text("2\n", encoding="utf-8")
+        post(
+            model.port,
+            {
+                "stream": True,
+                "tools": TOOLS,
+                "messages": [
+                    ASKED,
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "tool_use", "id": calls[0].id, "name": "Bash", "input": {}},
+                            {"type": "tool_use", "id": calls[1].id, "name": "Bash", "input": {}},
+                        ],
+                    },
+                ],
+            },
+        )
+        model.finish_gates()
+
+    assert [r.exit_code for r in model.turn_gates[0]] == [0]
+    assert [r.exit_code for r in model.turn_gates[1]] == [2]
