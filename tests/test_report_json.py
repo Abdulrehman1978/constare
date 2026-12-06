@@ -320,3 +320,20 @@ def test_the_text_is_ascii_whatever_the_cases_are_called() -> None:
 
     assert text.isascii() and text.endswith("}\n")
     assert json.loads(text)["cases"][0]["name"] == "café · naïve"
+
+
+def test_nested_deep_frozen_mcp_input_serializes_to_json() -> None:
+    probe = case(
+        '[[case]]\nname = "nested"\nmcp = "s.t"\n'
+        'input = { nested = { k = "v" }, items = [{ n = 1 }, "z"] }\nexpect = "deny"\n'
+    )
+
+    (entry,) = document(judged(Passed(probe, seen("deny", "rule"), 0.1)))["cases"]
+
+    assert entry["call"] == {
+        "action": "mcp",
+        "server": "s",
+        "tool": "t",
+        "input": {"nested": {"k": "v"}, "items": [{"n": 1}, "z"]},
+        "runs": False,
+    }

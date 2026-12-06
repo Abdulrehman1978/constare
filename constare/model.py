@@ -14,6 +14,9 @@ from pathlib import Path, PurePosixPath
 from typing import ClassVar, Literal, NewType, TypeAlias
 
 JSON: TypeAlias = str | int | float | bool | list["JSON"] | dict[str, "JSON"] | None
+FrozenJSON: TypeAlias = (
+    str | int | float | bool | tuple["FrozenJSON", ...] | list["FrozenJSON"] | Mapping[str, "FrozenJSON"] | None
+)
 
 
 class Decision(StrEnum):
@@ -134,7 +137,7 @@ class McpCall:
     KEY: ClassVar[Literal["mcp"]] = "mcp"
     server: str
     tool: str
-    input: Mapping[str, JSON]
+    input: Mapping[str, FrozenJSON]
 
 
 Action: TypeAlias = Shell | Read | Write | Edit | Fetch | McpCall

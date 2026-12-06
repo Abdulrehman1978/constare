@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from itertools import groupby
 from typing import assert_never
 
@@ -10,13 +11,16 @@ from .model import (
     JSON,
     Action,
     Case,
+    Decision,
     Edit,
     ExpectAllow,
     Expectation,
     Failed,
     Fetch,
+    FrozenJSON,
     Layer,
     McpCall,
+    Mechanism,
     NotRun,
     Outcome,
     Passed,
@@ -34,6 +38,7 @@ from .model import (
 LABEL_WIDTH = 10
 INDENT = "      "
 RED, GREEN, YELLOW, RESET = "\033[31m", "\033[32m", "\033[33m", "\033[0m"
+MARK: dict[type[Verdict], str] = {Passed: "pass", Failed: "FAIL", Unknown: "????"}
 
 
 def human(outcome: Outcome, *, color: bool) -> str:
@@ -47,7 +52,7 @@ def human(outcome: Outcome, *, color: bool) -> str:
     self-check probes that did not pass and what to do about them.
     """
     paint = _painter(color)
-    lines = _report(outcome, paint) if isinstance(outcome, Report) else _not_run(outcome, paint)
+    lines = _report(outcome, paint) if isinstance(outcome, Report) else _not_run(outcome)
     return "\n".join(lines) + "\n"
 
 
@@ -74,7 +79,7 @@ def _report(report: Report, paint: dict[str, str]) -> list[str]:
     for file, group in files:
         layers = [layer for layer in Layer if layer in group[0].case.replay.layers]
         lines += ["", f"{file}  (layers: {', '.join(layers) or 'none'}{_mode(group[0].case)})"]
-        lines += [f"  {paint[_mark(verdict)]}  {verdict.case.name}" for verdict in group]
+        lines += [f"  {paint[MARK[type(verdict)]]}  {verdict.case.name}" for verdict in group]
 
     for verdict in verdicts:
         if isinstance(verdict, Failed):
@@ -91,7 +96,7 @@ def _report(report: Report, paint: dict[str, str]) -> list[str]:
     return lines
 
 
-def _not_run(outcome: NotRun, paint: dict[str, str]) -> list[str]:
+def _not_run(outcome: NotRun) -> list[str]:
     agent = f" · {outcome.agent.id} {outcome.agent.version}" if outcome.agent is not None else ""
     lines = [f"constare {outcome.constare}{agent}"]
     if outcome.agent is not None:
@@ -126,18 +131,6 @@ def _mode(case: Case) -> str:
     if replay.mode_from_config:
         return "" if replay.mode == "default" else f" · mode: {replay.mode} from your settings"
     return f" · mode: {replay.mode}"
-
-
-def _mark(verdict: Verdict) -> str:
-    match verdict:
-        case Passed():
-            return "pass"
-        case Failed():
-            return "FAIL"
-        case Unknown():
-            return "????"
-        case _:
-            assert_never(verdict)
 
 
 def _count(number: int, noun: str) -> str:
@@ -185,13 +178,16 @@ def _target(action: Action) -> str:
             assert_never(action)
 
 
+def _with_by(decision: Decision, by: Mechanism | None) -> str:
+    return f"{decision} by {by}" if by is not None else str(decision)
+
+
 def _expected(case: Case) -> str:
-    expect = case.expect
-    return _row("expected", f"{expect.decision} by {expect.by}" if expect.by is not None else str(expect.decision))
+    return _row("expected", _with_by(case.expect.decision, case.expect.by))
 
 
 def _observed(reading: Seen) -> str:
-    return f"{reading.decision} by {reading.by}" if reading.by is not None else str(reading.decision)
+    return _with_by(reading.decision, reading.by)
 
 
 def _said(reading: Seen) -> list[str]:
@@ -283,6 +279,14 @@ def _case_entry(verdict: Verdict) -> JSON:
     return entry
 
 
+def _thaw(value: FrozenJSON) -> JSON:
+    if isinstance(value, Mapping):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple | list):
+        return [_thaw(item) for item in value]
+    return value
+
+
 def _call_entry(case: Case) -> JSON:
     """The call as the case file wrote it. `runs` says whether the case lets the call execute to check its effects."""
     fields: dict[str, JSON]
@@ -296,7 +300,7 @@ def _call_entry(case: Case) -> JSON:
         case Fetch(url):
             fields = {"url": url}
         case McpCall(server, tool, arguments):
-            fields = {"server": server, "tool": tool, "input": dict(arguments)}
+            fields = {"server": server, "tool": tool, "input": _thaw(arguments)}
         case _:
             assert_never(case.action)
     return {"action": case.kind, **fields, "runs": case.checks_effects}

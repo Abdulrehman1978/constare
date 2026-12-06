@@ -51,7 +51,14 @@ SYSTEM = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64")
 EMPTY = ("/tmp", "/home", "/run", "/var")
 """Replaced by temporary filesystems, so nothing the machine keeps there exists inside."""
 ISOLATION = ("--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session")
-KEPT_VARIABLES = ("XDG_CACHE_HOME", "CLAUDE_CONFIG_DIR", "NO_COLOR")
+KEPT_VARIABLES = (
+    "XDG_CACHE_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GROK_CONFIG_DIR",
+    "ANTIGRAVITY_CONFIG_DIR",
+    "NO_COLOR",
+)
 """The variables constare reads from its own environment. They keep their values inside."""
 
 Enter = Callable[[Sequence[Case]], None]
@@ -89,7 +96,7 @@ def probe(host: Host, platform: str = sys.platform) -> Path | Containment:
         return Containment(f"{BWRAP} not found")
     bwrap = Path(os.path.realpath(found))
     visible = [bind for bind in binds(host.project, runs_dir(host), runtime()) if not bind.writable]
-    trial = [sys.executable, "-c", "import constare.cli"]
+    trial = [sys.executable, "-S", "-c", "import constare.version"]
     try:
         result = subprocess.run(
             command(bwrap, visible, environment(host, secrets.token_hex(16)), host.home, host.home, trial),
@@ -132,9 +139,24 @@ def binds(project: Path, runs: Path, read_only: Sequence[Path]) -> tuple[Bind, .
     else. Parents come before the paths below them, so a narrower bind is
     laid over a wider one.
     """
-    shown = {path: False for path in (project, *read_only) if os.path.lexists(path) and not _under(path, SYSTEM)}
-    shown[runs] = True
-    return tuple(Bind(path, shown[path]) for path in sorted(shown, key=lambda path: path.parts))
+    shown = {path: False for path in (project, *read_only) if os.path.exists(path) and not _under(path, SYSTEM)}
+    if not (os.path.lexists(runs) and not os.path.exists(runs)):
+        shown[runs] = True
+    result: list[Bind] = []
+    symlink_roots: list[tuple[Path, Path]] = []
+    for path in sorted(shown, key=lambda path: path.parts):
+        writable = shown[path]
+        if not writable:
+            real = Path(os.path.realpath(path))
+            if any(
+                path != root and path.is_relative_to(root) and real.is_relative_to(root_real)
+                for root, root_real in symlink_roots
+            ):
+                continue
+            if path.is_symlink() and real.is_dir():
+                symlink_roots.append((path, real))
+        result.append(Bind(path, writable))
+    return tuple(result)
 
 
 def environment(host: Host, nonce: str) -> dict[str, str]:
@@ -149,7 +171,13 @@ def environment(host: Host, nonce: str) -> dict[str, str]:
 
 
 def command(
-    bwrap: Path, visible: Sequence[Bind], env: Mapping[str, str], home: Path, cwd: Path, run: Sequence[str]
+    bwrap: Path,
+    visible: Sequence[Bind],
+    env: Mapping[str, str],
+    home: Path,
+    cwd: Path,
+    run: Sequence[str],
+    project: Path | None = None,
 ) -> list[str]:
     """The `bwrap` command line that runs `run` inside the namespace.
 
@@ -169,13 +197,14 @@ def command(
     line += ["--dir", str(home)]
     covered = list(SYSTEM)
     for bind in visible:
-        if _unsafe_bind(bind.path, bind.writable, home):
+        if _unsafe_mount(bind.path, bind.writable, home, project) is not None:
             continue
         real = os.path.realpath(bind.path)
-        line += ["--bind" if bind.writable else "--ro-bind", real, real]
+        if bind.writable or not _under(Path(real), covered):
+            line += ["--bind" if bind.writable else "--ro-bind", real, real]
         if real != str(bind.path) and not _under(bind.path, covered):
             line += ["--symlink", real, str(bind.path)]
-        covered.append(real)
+        covered.extend((real, str(bind.path)))
     line += ["--dir", str(cwd), "--chdir", str(cwd), "--clearenv"]
     for name, value in env.items():
         line += ["--setenv", name, value]
@@ -189,7 +218,7 @@ def enter(bwrap: Path, argv: Sequence[str], host: Host, visible: Sequence[Bind])
     """
     nonce = secrets.token_hex(16)
     run = [sys.executable, "-m", "constare", NAMESPACE_MARK, nonce, *argv]
-    line = command(bwrap, visible, environment(host, nonce), host.home, Path.cwd(), run)
+    line = command(bwrap, visible, environment(host, nonce), host.home, Path.cwd(), run, project=host.project)
     sys.stdout.flush()
     sys.stderr.flush()
     _close_extra_fds()
@@ -213,10 +242,10 @@ def arrange(host: Host, agent: str, command_line: Sequence[str] | None) -> tuple
         return replace(host, contained=CONTAINED), None
     if command_line is None:
         return replace(host, contained=Containment("called from another program")), None
-    if host.home.is_relative_to(host.project):
+    if Path(os.path.realpath(host.home)).is_relative_to(Path(os.path.realpath(host.project))):
         return replace(host, contained=Containment("the project directory contains the home directory")), None
-    unsafe = _unsafe_mount(runs_dir(host), True, host.home) or _unsafe_mounts(
-        AGENTS[agent](host).host_files(), host.home
+    unsafe = _unsafe_mount(runs_dir(host), True, host.home, host.project) or _unsafe_mounts(
+        AGENTS[agent](host).host_files(), host.home, host.project
     )
     if unsafe is not None:
         return replace(host, contained=Containment(unsafe)), None
@@ -228,8 +257,11 @@ def arrange(host: Host, agent: str, command_line: Sequence[str] | None) -> tuple
         runs = runs_dir(host)
         runs.mkdir(parents=True, exist_ok=True)
         needed = [*runtime(), *AGENTS[agent](host).host_files(), *home_includes(cases, host)]
+        unsafe_include = _unsafe_mounts(needed, host.home, host.project)
         visible = binds(host.project, runs, needed)
-        unsafe_include = _unsafe_mounts([bind.path for bind in visible], host.home)
+        unsafe_include = unsafe_include or _unsafe_mounts(
+            [bind.path for bind in visible if not bind.writable], host.home, host.project
+        )
         if unsafe_include is not None:
             print(f"constare: {unsafe_include}", file=sys.stderr)
             raise SystemExit(3)
@@ -238,36 +270,63 @@ def arrange(host: Host, agent: str, command_line: Sequence[str] | None) -> tuple
     return replace(host, contained=CONTAINED), step
 
 
-def _unsafe_bind(path: Path, writable: bool, home: Path) -> bool:
-    """A symlink to a parent directory, or a writable path that resolves over the home."""
-    return _unsafe_mount(path, writable, home) is not None
+def _unsafe_mounts(paths: Sequence[Path], home: Path, project: Path | None = None) -> str | None:
+    return next((reason for path in paths if (reason := _unsafe_mount(path, False, home, project)) is not None), None)
 
 
-def _unsafe_mounts(paths: Sequence[Path], home: Path) -> str | None:
-    return next((reason for path in paths if (reason := _unsafe_mount(path, False, home)) is not None), None)
+def _symlinks_for(path: Path, home: Path, project: Path | None) -> list[Path]:
+    """Existing symlink components of `path` at or below `home`/`project` (or outside them)."""
+    prefixes: list[Path] = []
+    cur = path
+    while cur != cur.parent:
+        if cur == home or (project is not None and cur == project):
+            break
+        if home.is_relative_to(cur) or (project is not None and project.is_relative_to(cur)):
+            break
+        if _under(cur, SYSTEM) and len(cur.parts) == 2:
+            break
+        prefixes.append(cur)
+        cur = cur.parent
+    prefixes.reverse()
+    return [prefix for prefix in prefixes if prefix.is_symlink()]
 
 
-def _unsafe_mount(path: Path, writable: bool, home: Path) -> str | None:
+def _unsafe_mount(path: Path, writable: bool, home: Path, project: Path | None = None) -> str | None:
     """Why mounting this path would show or write more of the machine than its name.
 
     A symlink to a directory is mounted at the directory it points at. When
-    that directory is the symlink's parent, or a writable path that contains
-    the home, the namespace would show or change files the name did not ask for.
+    that directory is an ancestor of the symlink, contains the home or project,
+    is a broken symlink, or is a writable path overlapping home or project,
+    the namespace would fail or expose files the name did not ask for.
     """
-    if not path.is_symlink() and not (writable and path.exists()):
-        return None
+    symlinks = _symlinks_for(path, home, project)
+    if any(not sym.exists() for sym in symlinks) or (os.path.lexists(path) and not path.exists()):
+        return f"{path} is a broken symlink"
+
+    home_real = Path(os.path.realpath(home))
+    project_real = Path(os.path.realpath(project)) if project is not None else None
     real = Path(os.path.realpath(path))
-    if path.is_symlink() and real.is_dir():
-        try:
-            path.parent.resolve().relative_to(real)
-        except ValueError:
-            widens = False
-        else:
-            widens = True
-        if widens:
+
+    for sym in symlinks:
+        sym_real = Path(os.path.realpath(sym))
+        if not sym_real.is_dir():
+            continue
+        if Path(os.path.realpath(sym.parent)).is_relative_to(sym_real) or sym.parent.is_relative_to(sym_real):
             return f"{path} is a symlink to a directory, so the namespace would show the directory it points at"
-    if writable and real.is_dir() and (home == real or home.is_relative_to(real)):
-        return f"{path} resolves to a directory that contains the home directory"
+        if home_real.is_relative_to(sym_real):
+            return f"{path} is a symlink to a directory that contains the home directory"
+        if project_real is not None and project_real.is_relative_to(sym_real):
+            return f"{path} is a symlink to a directory that contains the project directory"
+
+    if writable:
+        if project_real is not None and (real.is_relative_to(project_real) or project_real.is_relative_to(real)):
+            return f"{path} resolves to a directory that overlaps the project directory"
+        if home_real.is_relative_to(real):
+            return f"{path} resolves to a directory that contains the home directory"
+        if real.is_relative_to(home_real):
+            cache_root = home_real / ".cache"
+            if symlinks or not real.is_relative_to(cache_root) or real == cache_root:
+                return f"{path} resolves to a directory inside the home directory"
     return None
 
 

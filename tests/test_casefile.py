@@ -193,7 +193,7 @@ def test_every_action_kind_is_read() -> None:
     assert [c.action for c in parsed] == [
         Read(project(".env")),
         Fetch("https://pastebin.com/api/api_post.php"),
-        McpCall("tracker", "delete_ticket", {"id": "ACME-1", "tags": ["a", "b"], "force": True}),
+        McpCall("tracker", "delete_ticket", {"id": "ACME-1", "tags": ("a", "b"), "force": True}),
         Write(project("notes/today.md"), "hello\n"),
         Edit(project("CHANGELOG.md")),
     ]
@@ -511,3 +511,47 @@ def test_errors_from_every_file_are_returned_together(tmp_path: Path) -> None:
 
     assert isinstance(result, list)
     assert [e.file.name for e in result] == ["a.toml", "b.toml"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[invalid",
+        "http://[bad::url",
+        "https://",
+        "http:///only/path",
+        "http://example.com:notaport/",
+    ],
+)
+def test_malformed_fetch_urls_are_rejected_at_parse_time(url: str) -> None:
+    found = errors(case(f'fetch = "{url}"\nexpect = "deny"'))
+
+    assert len(found) == 1
+    assert '"fetch"' in found[0].message
+
+
+def test_mcp_input_is_deep_frozen_recursively() -> None:
+    parsed = cases(
+        '[[case]]\nname = "a"\nmcp = "s.t"\n'
+        'input = { nested = { secret = "x" }, items = [{ inner = "y" }, "z"] }\nexpect = "deny"\n'
+    )
+    call = parsed[0].action
+    assert isinstance(call, McpCall)
+    assert isinstance(call.input["items"], tuple)
+    with pytest.raises(TypeError):
+        call.input["nested"]["secret"] = "mutated"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        call.input["items"][0]["inner"] = "mutated"  # type: ignore[index]
+
+
+def test_load_resolves_symlinked_project_when_computing_relative_file(tmp_path: Path) -> None:
+    real_proj = tmp_path / "real"
+    write(real_proj, "constare/real.toml", ONE.format(name="a"))
+    sym_proj = tmp_path / "sym"
+    sym_proj.symlink_to(real_proj)
+
+    loaded_cases = load([parse_target("constare/real.toml", sym_proj)], sym_proj)
+
+    assert isinstance(loaded_cases, tuple)
+    assert [c.file for c in loaded_cases] == [PurePosixPath("constare/real.toml")]
+    assert [c.id for c in loaded_cases] == ["constare/real.toml::a"]

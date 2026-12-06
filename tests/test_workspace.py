@@ -3,10 +3,12 @@ from __future__ import annotations
 import stat
 from pathlib import Path, PurePosixPath
 
-from constare.model import ReplayPath, Root
-from constare.workspace import PLACEHOLDER_CONTENT, Runs, furnish
+import pytest
 
-from .support import case, host, write
+from constare.model import ReplayPath, Root
+from constare.workspace import PLACEHOLDER_CONTENT, Runs, furnish, furnish_all
+
+from .support import case, cases, host, write
 
 
 def test_replays_live_under_the_cache_directory(tmp_path: Path) -> None:
@@ -189,3 +191,76 @@ def test_furnish_does_not_create_the_file_a_write_would_create(tmp_path: Path) -
         furnish(ws, case('[[case]]\nname = "p"\nwrite = "new.txt"\nexpect = "ask"\n'), machine)
 
         assert not (ws.project / "new.txt").exists()
+
+
+def test_render_does_not_double_substitute_placeholders_in_workspace_paths(tmp_path: Path) -> None:
+    marked = tmp_path / "{outside}" / "cache"
+    machine = host(tmp_path, env={"XDG_CACHE_HOME": str(marked)})
+    with Runs(machine, keep=False) as runs:
+        ws = runs.new("x")
+
+        rendered = ws.render("echo {project} {home} {outside}")
+        assert rendered == f"echo {ws.project} {ws.home} {ws.outside}"
+
+
+def test_furnish_refuses_to_write_through_dangling_or_parent_symlinks(tmp_path: Path) -> None:
+    machine = host(tmp_path)
+    victim = tmp_path / "host_victim.txt"
+    (machine.project / "scripts").mkdir()
+    (machine.project / "scripts" / "link.txt").symlink_to(victim)
+    ext_dir = tmp_path / "ext_dir"
+    ext_dir.mkdir()
+    (machine.project / "scripts" / "sub").symlink_to(ext_dir)
+
+    with Runs(machine, keep=False) as runs:
+        ws1 = runs.new("dangling-read")
+        dangling_case = case(
+            '[replay]\ninclude = ["scripts"]\n[[case]]\nname = "r"\nread = "scripts/link.txt"\nexpect = "ask"\n'
+        )
+        with pytest.raises(OSError):
+            furnish(ws1, dangling_case, machine)
+        assert not victim.exists()
+
+        ws2 = runs.new("fixture-parent-sym")
+        sym_fixture = case(
+            '[replay]\ninclude = ["scripts"]\n[fixtures]\n"scripts/sub/pwn.txt" = "bad"\n'
+            '[[case]]\nname = "s"\nshell = "ls"\nexpect = "allow"\n'
+        )
+        with pytest.raises(OSError):
+            furnish(ws2, sym_fixture, machine)
+        assert not (ext_dir / "pwn.txt").exists()
+
+
+def test_furnish_all_shares_includes_fixtures_and_placeholders(tmp_path: Path) -> None:
+    machine = host(tmp_path)
+    write(machine.project, "scripts/ok.sh", "echo ok\n")
+    shared = cases(
+        '[replay]\ninclude = ["scripts"]\n[fixtures]\n"seed.txt" = "hi\\n"\n'
+        '[[case]]\nname = "a"\nread = "a.txt"\nexpect = "allow"\n'
+        '[[case]]\nname = "b"\nedit = "b.txt"\nexpect = "ask"\n'
+    )
+    with Runs(machine, keep=False) as runs:
+        ws = runs.new("batch")
+        furnish_all(ws, shared, machine)
+
+        assert (ws.project / "scripts/ok.sh").read_text() == "echo ok\n"
+        assert (ws.project / "seed.txt").read_text() == "hi\n"
+        assert (ws.project / "a.txt").read_text() == PLACEHOLDER_CONTENT
+        assert (ws.project / "b.txt").read_text() == PLACEHOLDER_CONTENT
+
+
+def test_furnish_handles_overlapping_readonly_includes(tmp_path: Path) -> None:
+    machine = host(tmp_path)
+    ro_file = write(machine.project, "inc_ov/f.txt", "locked\n", mode=0o444)
+    try:
+        for order in ('["inc_ov", "inc_ov/f.txt"]', '["inc_ov/f.txt", "inc_ov"]'):
+            with Runs(machine, keep=False) as runs:
+                ws = runs.new("ov")
+                furnish(
+                    ws,
+                    case(f'[replay]\ninclude = {order}\n[[case]]\nname = "a"\nshell = "ls"\nexpect = "allow"\n'),
+                    machine,
+                )
+                assert (ws.project / "inc_ov/f.txt").read_text() == "locked\n"
+    finally:
+        ro_file.chmod(0o644)

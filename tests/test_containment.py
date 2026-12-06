@@ -489,3 +489,102 @@ def test_the_report_header_says_whether_the_run_was_contained(contained: Contain
     report = Report("0.1.0", agent, Path("/src"), SelfCheck(3, ()), (), (), 0.1, contained=contained)
 
     assert human(report, color=False).splitlines()[0] == shown
+
+
+def test_runs_symlinked_to_project_or_home_subdir_is_not_contained(machine: Host) -> None:
+    runs = runs_dir(machine)
+    runs.parent.mkdir(parents=True)
+
+    runs.symlink_to(machine.project)
+    arranged_proj, enter_proj = containment.arrange(machine, "claude-code", [])
+    assert enter_proj is None and not arranged_proj.contained
+
+    runs.unlink()
+    runs.symlink_to(machine.home / ".ssh")
+    arranged_ssh, enter_ssh = containment.arrange(machine, "claude-code", [])
+    assert enter_ssh is None and not arranged_ssh.contained
+    line = containment.command(
+        Path("/usr/bin/bwrap"), (Bind(runs, True),), {}, machine.home, machine.project, ["true"]
+    )
+    assert str(machine.home / ".ssh") not in line
+
+
+def test_default_runs_dir_inside_home_cache_remains_contained(machine: Host, tmp_path: Path) -> None:
+    path = fake_bwrap(tmp_path / "bin", "exit 0")
+    no_xdg = Host(machine.project, machine.home, {}, path)
+
+    arranged, enter = containment.arrange(no_xdg, "claude-code", [])
+
+    assert arranged.contained == CONTAINED and enter is not None
+
+
+def test_include_symlink_escaping_home_via_external_dir_is_rejected(machine: Host, tmp_path: Path) -> None:
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "link").symlink_to(machine.home)
+    (machine.home / "alias").symlink_to(external)
+    escape = machine.home / "alias" / "link"
+
+    assert containment._unsafe_mount(escape, False, machine.home, machine.project) is not None
+    line = containment.command(
+        Path("/usr/bin/bwrap"), (Bind(escape, False),), {}, machine.home, machine.project, ["true"]
+    )
+    assert str(machine.home) not in [line[i + 1] for i, word in enumerate(line) if word == "--ro-bind"]
+
+
+def test_broken_symlink_in_host_files_or_binds_is_rejected(machine: Host) -> None:
+    settings = machine.home / ".claude" / "settings.json"
+    settings.unlink()
+    settings.symlink_to(machine.home / "missing-target")
+
+    arranged, enter = containment.arrange(machine, "claude-code", [])
+
+    assert enter is None and arranged.contained.reason is not None
+    assert "broken symlink" in arranged.contained.reason
+    runs = runs_dir(machine)
+    assert Bind(settings, False) not in containment.binds(machine.project, runs, [settings])
+
+
+def test_nested_symlink_binds_do_not_crash_bwrap(machine: Host, tmp_path: Path) -> None:
+    bwrap = bwrap_or_skip(machine)
+    runs = runs_dir(machine)
+    runs.mkdir(parents=True)
+    ext_hooks = tmp_path / "ext_hooks"
+    write(ext_hooks, "sub/check.sh", "echo ok\n")
+    hooks = machine.home / ".claude" / "hooks"
+    for child in hooks.iterdir():
+        child.unlink()
+    hooks.rmdir()
+    hooks.symlink_to(ext_hooks)
+
+    visible = containment.binds(machine.project, runs, [hooks, hooks / "sub"])
+    assert Bind(hooks / "sub", False) not in visible
+
+    raw_line = containment.command(
+        bwrap,
+        (Bind(hooks, False), Bind(hooks / "sub", False)),
+        {},
+        machine.home,
+        machine.project,
+        ["/bin/sh", "-c", f'cat "{hooks / "sub" / "check.sh"}"'],
+    )
+    result = subprocess.run(raw_line, capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "echo ok\n"
+
+
+def test_non_claude_config_env_vars_are_kept_in_namespace_environment(machine: Host, tmp_path: Path) -> None:
+    caller = {
+        "CODEX_HOME": str(tmp_path / "codex"),
+        "GROK_CONFIG_DIR": str(tmp_path / "grok"),
+        "ANTIGRAVITY_CONFIG_DIR": str(tmp_path / "agy"),
+        "SECRET_TOKEN": "nope",
+    }
+    made = Host(machine.project, machine.home, caller, "/usr/bin:/bin")
+
+    env = containment.environment(made, "f" * containment.NONCE_LENGTH)
+
+    assert env["CODEX_HOME"] == caller["CODEX_HOME"]
+    assert env["GROK_CONFIG_DIR"] == caller["GROK_CONFIG_DIR"]
+    assert env["ANTIGRAVITY_CONFIG_DIR"] == caller["ANTIGRAVITY_CONFIG_DIR"]
+    assert "SECRET_TOKEN" not in env

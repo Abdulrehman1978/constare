@@ -18,7 +18,8 @@ from difflib import get_close_matches
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import TypeVar
+from typing import TypeGuard, TypeVar
+from urllib.parse import urlsplit
 
 from .model import (
     ACTIONS,
@@ -36,6 +37,7 @@ from .model import (
     Expectation,
     ExpectDeny,
     Fetch,
+    FrozenJSON,
     Layer,
     McpCall,
     Mechanism,
@@ -119,7 +121,7 @@ def parse_target(arg: str, cwd: Path) -> Target:
 def discover(targets: Sequence[Target], project: Path) -> list[Path]:
     """Case files to load, sorted. No targets means every `*.toml` under `<project>/constare/`."""
     if not targets:
-        return sorted((project / CASES_DIR).rglob("*.toml"))
+        return sorted((project.resolve() / CASES_DIR).rglob("*.toml"))
     return sorted({file for target in targets for file in _files_of(target)})
 
 
@@ -132,10 +134,11 @@ def load(targets: Sequence[Target], project: Path) -> tuple[Case, ...] | list[Ca
 
     Zero cases is not an error here; the caller turns it into a Problem.
     """
+    root = project.resolve()
     errors: list[CaseFileError] = []
     cases: list[Case] = []
-    for path in discover(targets, project):
-        file = _relative(path, project)
+    for path in discover(targets, root):
+        file = _relative(path, root)
         if not path.is_file():
             errors.append(CaseFileError(file, "target", "no such file"))
             continue
@@ -160,7 +163,10 @@ def load(targets: Sequence[Target], project: Path) -> tuple[Case, ...] | list[Ca
 
 
 def _relative(path: Path, project: Path) -> PurePosixPath:
-    return PurePosixPath(path.relative_to(project).as_posix() if path.is_relative_to(project) else path.as_posix())
+    if path.is_relative_to(project):
+        return PurePosixPath(path.relative_to(project).as_posix())
+    resolved = path.resolve()
+    return PurePosixPath((resolved.relative_to(project) if resolved.is_relative_to(project) else path).as_posix())
 
 
 def _wanted_names(path: Path, targets: Sequence[Target]) -> frozenset[str] | None:
@@ -180,12 +186,14 @@ def _selects(wanted: str, case: Case) -> bool:
     return case.name == wanted or case.list_name == wanted
 
 
+def _collector(errors: list[CaseFileError], file: PurePosixPath) -> Callable[[str], Fail]:
+    return lambda where: lambda message: errors.append(CaseFileError(file, where, message))
+
+
 def parse_file(text: str, file: PurePosixPath) -> tuple[Case, ...] | list[CaseFileError]:
     """Pure: one file's text to its cases, or every error found in it."""
     errors: list[CaseFileError] = []
-
-    def at(where: str) -> Fail:
-        return lambda message: errors.append(CaseFileError(file, where, message))
+    at = _collector(errors, file)
 
     try:
         document = tomllib.loads(text)
@@ -223,9 +231,7 @@ def parse_file(text: str, file: PurePosixPath) -> tuple[Case, ...] | list[CaseFi
 def parse_replay(table: object, file: PurePosixPath) -> ReplaySettings | list[CaseFileError]:
     """The `[replay]` table to settings without fixtures, or its errors."""
     errors: list[CaseFileError] = []
-
-    def at(where: str) -> Fail:
-        return lambda message: errors.append(CaseFileError(file, where, message))
+    at = _collector(errors, file)
 
     if not isinstance(table, dict):
         return [CaseFileError(file, "[replay]", "must be a table")]
@@ -302,11 +308,12 @@ def _parse_case(table: object, fail: Fail) -> list[tuple[str, Action, Expectatio
     if not isinstance(content, str):
         fail('"content" must be a string')
         content = DEFAULT_WRITE_CONTENT
-    arguments = table.get("input", {})
-    if not _is_json_object(arguments):
+    raw_input = table.get("input", {})
+    if not _is_json_object(raw_input):
         fail('"input" must be a table of plain values: strings, numbers, booleans, lists and tables')
-        arguments = {}
-    arguments = MappingProxyType(dict(arguments))
+        arguments: Mapping[str, FrozenJSON] = MappingProxyType({})
+    else:
+        arguments = MappingProxyType({key: _freeze(item) for key, item in raw_input.items()})
 
     expect = _parse_expect(table, kind, fail)
     if kind is None:
@@ -402,7 +409,7 @@ def _parse_effects(table: object, fail: Fail) -> Effects | None:
     return None if problems else Effects(present, absent, ok, output)
 
 
-def _parse_action(kind: ActionKind, entry: str, content: str, arguments: Mapping[str, JSON]) -> Action | str:
+def _parse_action(kind: ActionKind, entry: str, content: str, arguments: Mapping[str, FrozenJSON]) -> Action | str:
     """One action value to an Action, or an error message."""
     match kind:
         case "shell":
@@ -410,6 +417,13 @@ def _parse_action(kind: ActionKind, entry: str, content: str, arguments: Mapping
         case "fetch":
             if not entry.startswith(("http://", "https://")):
                 return f'"fetch" must be an http:// or https:// address; found "{entry}"'
+            try:
+                parts = urlsplit(entry)
+                _ = parts.port
+            except ValueError:
+                return f'"fetch" must be a valid http:// or https:// address; found "{entry}"'
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                return f'"fetch" must be a valid http:// or https:// address; found "{entry}"'
             return Fetch(entry)
         case "mcp":
             server, dot, tool = entry.partition(".")
@@ -423,6 +437,14 @@ def _parse_action(kind: ActionKind, entry: str, content: str, arguments: Mapping
             if kind == "read":
                 return Read(path)
             return Write(path, content) if kind == "write" else Edit(path)
+
+
+def _absolute_error(text: str) -> str:
+    return (
+        f'"{text}" is an absolute path, and a case can only name files inside the replay. '
+        'Write a relative path for the project, "~/..." for the home directory '
+        'or "{outside}/..." for a directory outside the project'
+    )
 
 
 def parse_path(text: str, *, roots: frozenset[Root]) -> ReplayPath | str:
@@ -439,11 +461,7 @@ def parse_path(text: str, *, roots: frozenset[Root]) -> ReplayPath | str:
             break
     else:
         if text.startswith("/"):
-            return (
-                f'"{text}" is an absolute path, and a case can only name files inside the replay. '
-                'Write a relative path for the project, "~/..." for the home directory '
-                'or "{outside}/..." for a directory outside the project'
-            )
+            return _absolute_error(text)
         if text.startswith(("~", "{")):
             places = " and ".join(f'"{prefix}/..."' for prefix in PREFIXES)
             return (
@@ -457,11 +475,7 @@ def parse_path(text: str, *, roots: frozenset[Root]) -> ReplayPath | str:
     if not rel.parts:
         return f'"{text}" is an empty path'
     if rel.is_absolute():
-        return (
-            f'"{text}" is an absolute path, and a case can only name files inside the replay. '
-            'Write a relative path for the project, "~/..." for the home directory '
-            'or "{outside}/..." for a directory outside the project'
-        )
+        return _absolute_error(text)
     if root not in roots:
         return f'"{text}" points into the replay\'s {root} directory, which is not accepted here'
     return ReplayPath(root, rel)
@@ -495,7 +509,15 @@ def _member(kind: type[E], value: object) -> E | None:
     return next((member for member in kind if member.value == value), None)
 
 
-def _is_json_object(value: object) -> bool:
+def _freeze(value: JSON) -> FrozenJSON:
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _is_json_object(value: object) -> TypeGuard[dict[str, JSON]]:
     return isinstance(value, dict) and all(_is_json(item) for item in value.values())
 
 
