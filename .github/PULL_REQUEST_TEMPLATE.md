@@ -20,6 +20,14 @@ The test you added or updated in `tests/`. If this change has no behavior to tes
 
 If this fixes a bug, name the command and paste the output from before the change. Delete home directory paths, the agent binary path, secrets, and anything from a real network.
 
+## AI usage
+
+- [ ] No AI tool was used for this pull request.
+- [ ] An AI tool helped draft this pull request.
+  - **Model / tool**: <!-- e.g. Claude / Codex / Grok / Gemini -->
+  - **Effort / mode**: <!-- e.g. low / medium / high / xhigh, or N/A -->
+  - [ ] I understand every line of this diff, verified the code is valid, and added or updated valid tests (not generated rubber-stamp assertions).
+
 ## Explanation
 
-If an AI tool drafted this patch, say what the code does, which files you changed, and why the test failed before the change and passes after it. A patch you cannot explain will be closed.
+If an AI tool drafted any part of this patch, explain what the code does, which files you changed, and why the test failed before the change and passes after it. A patch you cannot explain will be closed.

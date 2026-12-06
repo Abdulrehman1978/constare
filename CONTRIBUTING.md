@@ -39,7 +39,7 @@ Leave permission design, the namespace, and the meaning of a reported decision f
 
 ## Use an AI tool
 
-You may use an AI tool to draft a change. You must understand the change. In review, explain what the code does, which files you changed, and why the test fails before the change and passes after it.
+You may use an AI tool to draft a change. Disclose the model and reasoning effort in the pull request template, and confirm that you reviewed the code and tests. You must understand the change. In review, explain what the code does, which files you changed, and why the test fails before the change and passes after it.
 
 The pull request is closed when you cannot explain a line someone asks about. A generated rewrite that does not fix a named bug is closed. A patch that adds files, comments, or abstractions the task does not need is closed.
 
