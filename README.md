@@ -65,7 +65,7 @@ and its hook, `.claude/hooks/no-force-push.sh`:
 
 ```sh
 #!/bin/sh
-if grep -E -q '(^|[[:space:]])(-f|--force)([[:space:]]|$)'; then
+if grep -q -- '--force'; then
   echo "force pushes are not allowed in this repository" >&2
   exit 2
 fi
@@ -381,11 +381,12 @@ The exit codes make constare usable as a CI step. No secrets are needed. Only th
 | Option | Meaning |
 |---|---|
 | `--project DIR` | The repository to test. Default: the git root of the current directory, or the current directory. |
-| `--agent NAME` | The agent to replay into. Default: `claude-code`. |
+| `--agent NAME` | The agent to replay into. Accepted ids: `claude-code`, `grok`, `codex`, `agy`, `antigravity`. Default: `claude-code`. |
 | `-j N`, `--jobs N` | Cases replayed in parallel. Default: the number of CPUs, at most 8. |
 | `--format human\|json` | Output format. Default: `human`. |
 | `--keep` | Keep each replay directory and print where they are, to inspect what the agent saw. |
 | `--uncontained` | Allow cases with `effects` to run on this machine when the namespace is not available. |
+| `--no-cache` | Skip a cached self-check result and run the self-check probes. |
 
 ## Development
 

@@ -25,7 +25,7 @@ def default_mode(word: str, **permissions: object) -> str:
 
 
 def judged(host: Host, keep: bool = False) -> Report:
-    outcome = check([], host, keep=keep)
+    outcome = check([], host, keep=keep, allow_uncontained=True)
     assert isinstance(outcome, Report), outcome
     return outcome
 
