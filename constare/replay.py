@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from difflib import get_close_matches
 from itertools import groupby
 from pathlib import Path, PurePosixPath
 
@@ -82,7 +83,10 @@ def check(
         return NotRun(__version__, None, host.project, problems, None, None)
 
     if agent not in AGENTS:
-        return not_run(Problem("--agent", f'unknown agent "{agent}"; known: {", ".join(sorted(AGENTS))}'))
+        known = sorted(AGENTS)
+        close = get_close_matches(agent.lower(), known, n=1)
+        hint = f'did you mean "{close[0]}"?' if close else f"known: {', '.join(known)}"
+        return not_run(Problem("--agent", f'unknown agent "{agent}"; {hint}'))
     if jobs is not None and jobs <= 0:
         return not_run(Problem("--jobs", f"--jobs must be a positive integer, got {jobs}"))
     adapter = AGENTS[agent](host)

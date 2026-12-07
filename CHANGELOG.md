@@ -6,6 +6,8 @@
 
 `-q` / `--quiet` omits passing rows and all-passing file sections from human output.
 
+An unknown `--agent` name suggests the closest known agent when there is a close match, regardless of letter case.
+
 ## 0.1.0
 
 Checks Claude Code permission rules, hooks, modes, and sandbox settings from case files. Replays each call into the real `claude` binary against a scripted model. Needs no API key. The same case files can target grok, codex, and antigravity (agy). `--no-cache` ignores a cached self-check result.

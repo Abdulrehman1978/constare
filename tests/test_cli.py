@@ -107,6 +107,22 @@ def test_an_invalid_case_file_exits_3_and_names_the_file_and_the_key(
     assert agent.replayed == []
 
 
+@pytest.mark.parametrize(
+    ("name", "hint"),
+    [
+        ("claude", 'did you mean "claude-code"?'),
+        ("Claude", 'did you mean "claude-code"?'),
+        ("CODEX", 'did you mean "codex"?'),
+        ("zzzz", f"known: {', '.join(sorted(AGENTS))}"),
+    ],
+)
+def test_an_unknown_agent_exits_3_and_shows_a_helpful_hint(
+    project: Path, capsys: pytest.CaptureFixture[str], name: str, hint: str
+) -> None:
+    assert main(["--agent", name]) == 3
+    assert f'--agent: unknown agent "{name}"; {hint}' in capsys.readouterr().out
+
+
 def test_a_target_names_one_case_relative_to_the_working_directory(
     project: Path, agent: Scripted, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
