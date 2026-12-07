@@ -78,7 +78,7 @@ def _report(report: Report, paint: dict[str, str], *, quiet: bool = False) -> li
     lines += [f"note  {note.file}: {note.text}" for note in report.notes]
 
     for file, group in files:
-        shown = [verdict for verdict in group if not (quiet and isinstance(verdict, Passed))]
+        shown = [verdict for verdict in group if not isinstance(verdict, Passed)] if quiet else group
         if not shown:
             continue
         layers = [layer for layer in Layer if layer in group[0].case.replay.layers]
