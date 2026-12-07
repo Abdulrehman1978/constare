@@ -41,18 +41,19 @@ RED, GREEN, YELLOW, RESET = "\033[31m", "\033[32m", "\033[33m", "\033[0m"
 MARK: dict[type[Verdict], str] = {Passed: "pass", Failed: "FAIL", Unknown: "????"}
 
 
-def human(outcome: Outcome, *, color: bool) -> str:
+def human(outcome: Outcome, *, color: bool, quiet: bool = False) -> str:
     """The terminal report.
 
     For a run that judged cases: a header with the versions, the self-check
     result and the counts, one block per file with a line per case, a detail
-    block for each failed and unknown case, and a summary line.
+    block for each failed and unknown case, and a summary line. When `quiet`
+    is true, passing cases (and files with only passing cases) are omitted.
 
     For a run that judged nothing: the problems that stopped it, or the
     self-check probes that did not pass and what to do about them.
     """
     paint = _painter(color)
-    lines = _report(outcome, paint) if isinstance(outcome, Report) else _not_run(outcome)
+    lines = _report(outcome, paint, quiet=quiet) if isinstance(outcome, Report) else _not_run(outcome)
     return "\n".join(lines) + "\n"
 
 
@@ -61,7 +62,7 @@ def _painter(color: bool) -> dict[str, str]:
     return {name: f"{code}{text}{RESET}" if color else text for name, (text, code) in marks.items()}
 
 
-def _report(report: Report, paint: dict[str, str]) -> list[str]:
+def _report(report: Report, paint: dict[str, str], *, quiet: bool = False) -> list[str]:
     verdicts = report.verdicts
     files = [(str(file), list(group)) for file, group in groupby(verdicts, key=lambda verdict: verdict.case.file)]
     probes = report.selfcheck.probes
@@ -77,9 +78,12 @@ def _report(report: Report, paint: dict[str, str]) -> list[str]:
     lines += [f"note  {note.file}: {note.text}" for note in report.notes]
 
     for file, group in files:
+        shown = [verdict for verdict in group if not isinstance(verdict, Passed)] if quiet else group
+        if not shown:
+            continue
         layers = [layer for layer in Layer if layer in group[0].case.replay.layers]
         lines += ["", f"{file}  (layers: {', '.join(layers) or 'none'}{_mode(group[0].case)})"]
-        lines += [f"  {paint[MARK[type(verdict)]]}  {verdict.case.name}" for verdict in group]
+        lines += [f"  {paint[MARK[type(verdict)]]}  {verdict.case.name}" for verdict in shown]
 
     for verdict in verdicts:
         if isinstance(verdict, Failed):

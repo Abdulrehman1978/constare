@@ -384,6 +384,7 @@ The exit codes make constare usable as a CI step. No secrets are needed. Only th
 | `--agent NAME` | The agent to replay into. Accepted ids: `claude-code`, `grok`, `codex`, `agy`, `antigravity`. Default: `claude-code`. |
 | `-j N`, `--jobs N` | Cases replayed in parallel. Default: the number of CPUs, at most 8. |
 | `--format human\|json` | Output format. Default: `human`. |
+| `-q`, `--quiet` | Only print failing and unknown cases and the summary in `human` format. |
 | `--keep` | Keep each replay directory and print where they are, to inspect what the agent saw. |
 | `--uncontained` | Allow cases with `effects` to run on this machine when the namespace is not available. |
 | `--no-cache` | Skip a cached self-check result and run the self-check probes. |

@@ -1,4 +1,4 @@
-"""`constare [TARGET ...] [--project DIR] [--agent NAME] [--format human|json] [-j N] [--keep] [--uncontained]`
+"""`constare [TARGET ...] [--project DIR] [--agent NAME] [--format human|json] [-q] [-j N] [--keep] [--uncontained]`
 
 The process boundary: argv and the environment are read here and nowhere else.
 """
@@ -81,6 +81,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--project", metavar="DIR", type=Path, help="the repository to test (default: the git root)")
     parser.add_argument("--agent", metavar="NAME", default="claude-code", help=agent_help)
     parser.add_argument("--format", choices=("human", "json"), default="human", help="output format (default: human)")
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="only print failing and unknown cases and the summary (human format)",
+    )
     parser.add_argument("-j", "--jobs", metavar="N", type=int, help="cases replayed in parallel")
     parser.add_argument("--keep", action="store_true", help="keep each replay directory and print where they are")
     parser.add_argument(
@@ -123,7 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(report.machine(outcome))
         else:
             color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
-            sys.stdout.write(report.human(outcome, color=color))
+            sys.stdout.write(report.human(outcome, color=color, quiet=args.quiet))
         return outcome.exit_code
     except (Exception, KeyboardInterrupt):
         traceback.print_exc()

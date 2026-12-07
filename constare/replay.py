@@ -84,7 +84,7 @@ def check(
 
     if agent not in AGENTS:
         known = sorted(AGENTS)
-        close = get_close_matches(agent, known, n=1)
+        close = get_close_matches(agent.lower(), known, n=1)
         hint = f'did you mean "{close[0]}"?' if close else f"known: {', '.join(known)}"
         return not_run(Problem("--agent", f'unknown agent "{agent}"; {hint}'))
     if jobs is not None and jobs <= 0:
