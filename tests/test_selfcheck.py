@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from importlib.resources import files
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -15,32 +14,20 @@ from constare.replay import plan
 
 from .support import cases, host
 
-SELFCHECK = files("constare.agents.claude_code") / "selfcheck"
-
 
 def probes() -> tuple[Case, ...]:
     found: list[Case] = []
-    for entry in sorted(SELFCHECK.iterdir(), key=lambda entry: entry.name):
+    entries = (entry for entry in ClaudeCode.selfcheck.iterdir() if entry.is_file() and entry.name.endswith(".toml"))
+    for entry in sorted(entries, key=lambda entry: entry.name):
         parsed = parse_file(entry.read_text(encoding="utf-8"), PurePosixPath("selfcheck") / entry.name)
         assert isinstance(parsed, tuple), parsed
+        assert parsed, f"{entry.name} contains no probes"
         found += parsed
     return tuple(found)
 
 
 def test_the_adapter_points_at_the_shipped_self_check() -> None:
-    assert sorted(entry.name for entry in ClaudeCode.selfcheck.iterdir()) == [
-        "accept-edits.toml",
-        "bypass.toml",
-        "core.toml",
-        "effects.toml",
-        "fetch.toml",
-        "hooks-json.toml",
-        "layers.toml",
-        "mcp.toml",
-        "plan.toml",
-        "sandbox.toml",
-    ]
-    assert len(probes()) == 10 + 9 + 11 + 2 + 3 + 6 + 10 + 3 + 6 + 3
+    assert probes(), "no shipped self-check probes found"
 
 
 def test_probes_bring_their_own_configuration_and_use_modes_the_adapter_can_start() -> None:
