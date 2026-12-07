@@ -47,7 +47,7 @@ Put your own name on the commit. Do not add a `Co-authored-by` trailer for an AI
 
 ## Open the pull request
 
-Describe the behavior you changed. Link the issue when there is one. Wait for review.
+Comment `/assign` on an open issue to assign it to yourself (up to 2 open issues at a time), or `/unassign` to drop it. Describe the behavior you changed. Link the issue when there is one. Wait for review.
 
 ## Review
 
