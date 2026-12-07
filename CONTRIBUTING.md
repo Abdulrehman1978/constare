@@ -23,7 +23,7 @@ Run these before you open the pull request. CI runs the same three commands.
 .venv/bin/python -m pytest -m "not agent"
 ```
 
-A test marked `agent` starts the real `claude` binary. CI does not install that binary, so do not make the unit tests depend on it.
+A test marked `agent` starts the real `claude` binary. CI does not install that binary, so do not make the unit tests depend on it. On macOS or Windows, `test_containment.py` and `fcntl`-dependent tests only run on Linux CI; run the relevant unit test file(s) locally and verify the full CI matrix on your pull request.
 
 Another agent is a module under `constare/agents` plus a `selfcheck` directory and one `AGENTS` entry.
 
@@ -67,4 +67,4 @@ Permission design, the namespace, and the meaning of a reported decision are dis
 
 A person who later has write access reviews and merges other people's pull requests. That person still does not merge their own pull request without an approval from someone else.
 
-When a change is visible to someone running constare, add one line to `CHANGELOG.md` under the version that will contain the change.
+When a change is visible to someone running constare, add one sentence to `CHANGELOG.md` under `## Unreleased` (at the top, never under an already-released version like `## 0.1.0`).
