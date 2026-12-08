@@ -47,7 +47,12 @@ def launch_process(
     try:
         stdout, stderr = process.communicate(input=input_data, timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        killpg = getattr(os, "killpg", None)
+        sigkill = getattr(signal, "SIGKILL", None)
+        if killpg is None or sigkill is None:
+            process.kill()
+        else:
+            killpg(process.pid, sigkill)
         try:
             stdout, stderr = process.communicate(timeout=kill_grace)
         except subprocess.TimeoutExpired:

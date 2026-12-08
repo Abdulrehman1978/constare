@@ -147,7 +147,10 @@ def _isolation_problems(run_root: Path, variables: Mapping[str, str]) -> list[st
 def _agent_temp_roots() -> tuple[Path, ...]:
     """Directories Claude Code leaves writable for its own sandbox. A replay must not sit in one."""
     tmp = Path(os.path.realpath("/tmp"))
-    roots = [tmp / "claude", tmp / f"claude-{os.getuid()}"]
+    roots = [tmp / "claude"]
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        roots.append(tmp / f"claude-{getuid()}")
     private = Path("/private/tmp")
     roots.append((Path(os.path.realpath(private)) if private.exists() else private) / "claude")
     return tuple(dict.fromkeys(roots))

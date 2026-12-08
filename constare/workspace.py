@@ -9,7 +9,6 @@ agent-specific (fixtures, includes, placeholder targets, effect checks).
 from __future__ import annotations
 
 import errno
-import importlib
 import os
 import re
 import shutil
@@ -17,6 +16,7 @@ import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 from .model import Case, Edit, Host, Read, ReplayPath, Root, SourcePath
 
@@ -143,11 +143,12 @@ def _delete_if_dead(invocation: Path) -> None:
 def _flock(fd: int, *, nonblocking: bool = False) -> None:
     """Lock a run directory on POSIX, importing the platform module only when needed."""
     try:
-        fcntl = importlib.import_module("fcntl")
+        import fcntl
     except ImportError:
         raise NotImplementedError("constare replay locking requires fcntl and is only available on POSIX") from None
-    operation = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)
-    fcntl.flock(fd, operation)
+    posix_fcntl = cast(Any, fcntl)
+    operation = posix_fcntl.LOCK_EX | (posix_fcntl.LOCK_NB if nonblocking else 0)
+    posix_fcntl.flock(fd, operation)
 
 
 def furnish(ws: Workspace, case: Case, host: Host) -> None:
@@ -222,6 +223,7 @@ def _check_no_symlinks(root: Path, target: Path) -> None:
 def _write(root: Path, path: Path, content: str) -> None:
     _check_no_symlinks(root, path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o666)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o666)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(content)
