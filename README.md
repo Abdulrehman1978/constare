@@ -1,5 +1,6 @@
 # constare
 
+[![PyPI version](https://img.shields.io/pypi/v/constare)](https://pypi.org/project/constare/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![License MIT](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
 [![Linux](https://img.shields.io/badge/os-Linux-lightgrey)](https://github.com/containers/bubblewrap)
@@ -33,10 +34,10 @@ Send a change through [CONTRIBUTING.md](CONTRIBUTING.md).
 - `bwrap` (bubblewrap), so that constare can re-execute inside a namespace. The host network is unreachable there. The home directory is a fresh temporary directory, plus read-only mounts of your user settings, hooks, and `~/` includes. Without `bwrap`, constare still runs, and refuses cases with `effects` unless you pass `--uncontained`.
 - `socat` as well, for cases that check the agent's own sandbox.
 
-Install it from a checkout of this repository:
+Install constare from PyPI:
 
 ```
-pip install .
+pip install constare
 ```
 
 ## The configuration under test
