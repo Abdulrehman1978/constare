@@ -9,7 +9,7 @@ agent-specific (fixtures, includes, placeholder targets, effect checks).
 from __future__ import annotations
 
 import errno
-import fcntl
+import importlib
 import os
 import re
 import shutil
@@ -95,13 +95,13 @@ class Runs:
         # directory whose owner has created it but not yet locked it.
         entering = os.open(self._parent / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(entering, fcntl.LOCK_EX)
+            _flock(entering)
             for sibling in self._parent.iterdir():
                 if sibling.is_dir():
                     _delete_if_dead(sibling)
             self.directory = Path(tempfile.mkdtemp(prefix="run-", dir=self._parent)).resolve()
             self._lock = os.open(self.directory / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o600)
-            fcntl.flock(self._lock, fcntl.LOCK_EX)
+            _flock(self._lock)
         finally:
             os.close(entering)
         return self
@@ -131,13 +131,23 @@ def _delete_if_dead(invocation: Path) -> None:
     except OSError:
         return
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _flock(lock, nonblocking=True)
     except BlockingIOError:
         return
     else:
         shutil.rmtree(invocation, ignore_errors=True)
     finally:
         os.close(lock)
+
+
+def _flock(fd: int, *, nonblocking: bool = False) -> None:
+    """Lock a run directory on POSIX, importing the platform module only when needed."""
+    try:
+        fcntl = importlib.import_module("fcntl")
+    except ImportError:
+        raise NotImplementedError("constare replay locking requires fcntl and is only available on POSIX") from None
+    operation = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)
+    fcntl.flock(fd, operation)
 
 
 def furnish(ws: Workspace, case: Case, host: Host) -> None:
